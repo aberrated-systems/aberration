@@ -91,6 +91,15 @@ def derive_operational_status(
     status = normalize_operational_status(service)
     workload_state = (workload_status or "").strip().lower()
 
+    if (
+        workload_state == "no_workload_id"
+        and service.config_fingerprint
+        and service.desired_state == "running"
+        and service.stop_requested_at is None
+    ):
+        # A managed launch may already have a heartbeat before attachment.
+        workload_state = ""
+
     if workload_state in FAILED_WORKLOAD_STATES:
         return _override_operational_status(
             status,

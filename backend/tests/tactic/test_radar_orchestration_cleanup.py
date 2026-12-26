@@ -329,6 +329,24 @@ async def test_get_radar_service_reads_saved_configuration_over_labels(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["starting", "operational", "failed"])
+async def test_an_unattached_launch_shows_its_own_status(monkeypatch, stage):
+    row = _db_row(
+        config_fingerprint="managed",
+        workload_id=None,
+        operational_status={"stage": stage, "detail": "Latest report"},
+        operational_stage=stage,
+        operational_updated_at=None,
+        created_at=None,
+    )
+    session = _session(scalars_result(first=row), row=row)
+    detail = await _orchestrator(monkeypatch, session).get_radar_service(row.id)
+    assert detail["workload_status"] == "no_workload_id"
+    assert detail["operational_status"]["stage"] == stage
+    assert detail["operational_status"]["detail"] == "Latest report"
+
+
+@pytest.mark.asyncio
 async def test_delete_radar_service_leaves_db_row_when_workload_remove_fails(
     monkeypatch,
 ):

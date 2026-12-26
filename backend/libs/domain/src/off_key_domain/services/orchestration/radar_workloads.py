@@ -76,6 +76,18 @@ def observed_state(row: RadarWorkload) -> str:
     return row.state
 
 
+class WorkloadEnded(RuntimeError):
+    """The pool confirmed an early exit, so the controller can track the row."""
+
+    def __init__(self, workload: Workload):
+        self.workload_id = workload.id
+        detail = workload.detail or f"exit code {workload.exit_code}"
+        super().__init__(
+            f"RADAR workload {workload.id} failed during startup "
+            f"(state={workload.state}): {detail}"
+        )
+
+
 class RadarWorkloadManager:
     """Create, inspect, and remove RADAR workloads in the pool's table."""
 
@@ -184,11 +196,7 @@ class RadarWorkloadManager:
                 f"RADAR workload {workload.id} disappeared during startup"
             )
         if current.state in WORKLOAD_DONE:
-            detail = current.detail or f"exit code {current.exit_code}"
-            raise RuntimeError(
-                f"RADAR workload {workload.id} failed during startup "
-                f"(state={current.state}): {detail}"
-            )
+            raise WorkloadEnded(current)
 
     async def remove_intent(self, service_id: str, workload_id: str | None) -> bool:
         """Remove an attached workload and any unknown outcome at its name."""

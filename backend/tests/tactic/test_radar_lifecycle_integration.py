@@ -299,6 +299,113 @@ async def test_cancelled_creation_is_adopted_once_and_keeps_sensor_claim(
 
 
 @pytest.mark.asyncio
+async def test_uncertain_launch_keeps_the_worker_admissible_until_recovered(
+    lifecycle_database, monkeypatch
+):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    service_id, workload = await pending_monitor(sessions, workloads)
+
+    async def lost_reply(_workload):
+        raise TimeoutError("Lost the pool's reply")
+
+    async with sessions() as session:
+        controller = RadarLifecycleController(session, workloads)
+        with monkeypatch.context() as patch:
+            patch.setattr(workloads, "validate_started", lost_reply)
+            with pytest.raises(TimeoutError):
+                await controller.complete_creation(service_id)
+
+    # The pool can claim its row before the next reconciliation pass.
+    await require_monitor_admission(service_id, 1, session_factory=sessions)
+    async with sessions() as session:
+        pending = await session.get(MonitoringService, service_id)
+        assert pending.active and pending.workload_id is None
+        assert pending.operational_updated_at is None
+        assert pending.operational_status["error"] == "TimeoutError"
+        detail = await RadarServiceQueries(session, workloads).get(service_id)
+        assert detail["operational_status"]["stage"] == "starting"
+        await RadarLifecycleController(session, workloads).recover_pending()
+
+    async with sessions() as session:
+        recovered = await session.get(MonitoringService, service_id)
+        assert recovered.workload_id == workload.id
+        assert recovered.operational_stage == "starting"
+        assert not recovered.operational_status.get("error")
+        assert recovered.operational_updated_at is None
+    await require_monitor_admission(service_id, 1, session_factory=sessions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "version"), [("operational", 1), ("failed", 1), ("starting", 2)]
+)
+async def test_late_launch_error_cannot_replace_a_newer_report_or_generation(
+    lifecycle_database, monkeypatch, stage, version
+):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    service_id, _ = await pending_monitor(sessions, workloads)
+    report = {"stage": stage, "detail": "Newer status"}
+
+    async def lose_reply_after_change(_workload):
+        async with sessions.begin() as session:
+            row = await session.get(MonitoringService, service_id)
+            row.lifecycle_version = version
+            row.operational_stage = stage
+            row.operational_status = report
+            if version == 1:
+                row.operational_updated_at = datetime.now(UTC)
+        raise TimeoutError
+
+    monkeypatch.setattr(workloads, "validate_started", lose_reply_after_change)
+    async with sessions() as session:
+        with pytest.raises(TimeoutError):
+            await RadarLifecycleController(session, workloads).complete_creation(
+                service_id
+            )
+    async with sessions() as session:
+        service = await session.get(MonitoringService, service_id)
+        assert service.operational_status == report
+        assert service.operational_stage == stage
+    if stage == "failed" or version != 1:
+        with pytest.raises(RuntimeError, match="no longer owns"):
+            await require_monitor_admission(service_id, 1, session_factory=sessions)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_ended_during_startup_reaches_reconciliation(
+    lifecycle_database,
+):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    service_id, workload = await pending_monitor(sessions, workloads)
+    async with sessions.begin() as session:
+        row = await session.get(RadarWorkload, workload.id)
+        row.state = "failed"
+        row.detail = "Startup failed"
+
+    async with sessions() as session:
+        with pytest.raises(RuntimeError, match="Startup failed"):
+            await RadarLifecycleController(session, workloads).complete_creation(
+                service_id
+            )
+        service = await session.get(MonitoringService, service_id)
+        assert service.workload_id == workload.id
+        assert service.active
+        assert service.operational_stage == "failed"
+        reconciler = RadarStatusReconciliationService(workloads=workloads)
+        await reconciler._reconcile_with_session(session)
+        await session.refresh(service)
+        assert service.stop_requested_at is not None
+        assert service.active
+        await reconciler._reconcile_with_session(session)
+        await session.refresh(service)
+        assert not service.active
+        assert await workloads.find(service_id) is None
+
+
+@pytest.mark.asyncio
 async def test_deleted_intent_fences_late_worker_and_orphan_cleanup(
     lifecycle_database, pool_workloads
 ):
