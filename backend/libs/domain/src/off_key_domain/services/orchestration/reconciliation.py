@@ -12,7 +12,7 @@ from off_key_core.db.maintenance import is_deployment_in_progress
 from off_key_core.db.models import MonitoringService, PipelineRun, PipelineRunEvent
 from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
 from off_key_core.db.run_events import RUN_EVENT_LIMIT, run_event
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from .monitor_intent import (
     complete_stop,
     next_lifecycle_version,
     purge_service_rows,
-    request_stop_values,
+    request_stops,
 )
 from .radar_lifecycle import RadarLifecycleController
 from .radar_status import (
@@ -126,15 +126,7 @@ class RadarStatusReconciliationService:
             failed_ids = select(PipelineRun.service_id).where(
                 PipelineRun.status == "failed"
             )
-            await session.execute(
-                update(MonitoringService)
-                .where(
-                    MonitoringService.id.in_(failed_ids),
-                    MonitoringService.desired_state == "running",
-                    MonitoringService.stop_requested_at.is_(None),
-                )
-                .values(**request_stop_values())
-            )
+            await session.execute(request_stops(failed_ids, "run_failed"))
             await session.commit()
             lifecycle = RadarLifecycleController(session, self.workloads)
             await lifecycle.remove_orphans()
@@ -359,6 +351,7 @@ class RadarStatusReconciliationService:
             )
         service.desired_state = "stopped"
         service.stop_requested_at = now
+        service.stop_reason = "worker_exited"
         service.lifecycle_version = next_lifecycle_version(service)
         logger.warning(
             "event=tactic.radar_worker_abandoned service_id=%s workload_status=%s",

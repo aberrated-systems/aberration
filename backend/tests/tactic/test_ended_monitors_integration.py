@@ -1,6 +1,7 @@
 """Real database checks for listing ended monitors and erasing their data."""
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -21,11 +22,15 @@ from off_key_core.db.pipelines import (
     PipelineRunEvent,
 )
 from off_key_domain.errors import ConflictError, NotFoundError
+from off_key_domain.services.orchestration import reconciliation
 from off_key_domain.services.orchestration.ended_monitors import (
     EndedMonitors,
 )
+from off_key_domain.services.orchestration.radar_status import derive_operational_status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from tests.support.orchestration import FakeWorkloads
 
 NOW = datetime.now(UTC)
 
@@ -154,6 +159,37 @@ async def count(session, model, **where):
     for column, value in where.items():
         statement = statement.where(getattr(model, column) == value)
     return await session.scalar(statement)
+
+
+@pytest.mark.asyncio
+async def test_reconciling_a_failed_run_preserves_its_outcome_and_explains_the_stop(
+    ended_db, monkeypatch
+):
+    async with ended_db.begin() as session:
+        failed = await session.get(PipelineRun, "run-attempt")
+        failed.error = "Missing input"
+        failed.final_status = {"stage": "failed", "error": failed.error}
+        session.add(
+            MonitoringService(id="attempt", service_name="attempt", topics=["t"])
+        )
+
+    monkeypatch.setattr(reconciliation, "get_async_session_local", lambda: ended_db)
+    workloads = FakeWorkloads([])
+    workloads.list_managed = AsyncMock(return_value=[])
+    await reconciliation.RadarStatusReconciliationService(
+        workloads=workloads
+    )._reconcile()
+
+    async with ended_db() as session:
+        monitor = await session.get(MonitoringService, "attempt")
+        assert not monitor.active
+        assert (
+            "run failed"
+            in derive_operational_status(monitor, "no_workload_id")["detail"]
+        )
+        failed = await session.get(PipelineRun, "run-attempt")
+        assert failed.status == "failed"
+        assert failed.final_status == {"stage": "failed", "error": "Missing input"}
 
 
 @pytest.mark.asyncio

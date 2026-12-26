@@ -89,6 +89,8 @@ def derive_operational_status(
 ) -> dict[str, Any]:
     """Derive the externally visible status from persisted and workload state."""
     status = normalize_operational_status(service)
+    if not service.active and status["stage"] == "stopped" and status.get("detail"):
+        return status
     workload_state = (workload_status or "").strip().lower()
 
     if workload_state in FAILED_WORKLOAD_STATES:

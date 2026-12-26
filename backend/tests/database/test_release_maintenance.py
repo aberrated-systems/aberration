@@ -32,6 +32,7 @@ from off_key_core.db.models import (
 )
 from off_key_core.schemas.radar import RadarStartConfig
 from off_key_domain.services.accounts.members import MemberService
+from off_key_domain.services.orchestration.monitor_intent import complete_stop
 from off_key_domain.services.orchestration.radar import (
     RadarOrchestrationService,
 )
@@ -161,6 +162,45 @@ def test_failed_migration_rolls_back_ddl_and_ledger_and_lock_blocks_competitors(
         )
         with pytest.raises(MigrationLockBusyError):
             apply_migrations(competitor)
+
+
+@pytest.mark.asyncio
+async def test_release_can_reserve_before_adding_stop_reasons(disposable_database):
+    migration = "003_monitor_stop_reason.sql"
+    previous = {
+        name: sql for name, sql in migration_files().items() if name < migration
+    }
+    with disposable_database.begin() as connection:
+        apply_migrations(connection, previous)
+        connection.execute(
+            text("ALTER TABLE services DROP COLUMN IF EXISTS stop_reason")
+        )
+        connection.execute(
+            text("""
+            INSERT INTO services
+              (id, service_name, topics, operational_stage, operational_status,
+               desired_state, stop_requested_at)
+            VALUES ('stopping', 'stopping', '[]', 'operational', '{}', 'stopped', now())
+        """)
+        )
+    engine = create_async_engine(
+        disposable_database.url.set(drivername="postgresql+asyncpg")
+    )
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            assert await deployment.reserve(session, "a" * 40) == {"phase": "quiescing"}
+            operation = await session.get(DeploymentMaintenance, 1)
+            assert operation.monitors[0]["active"] is False
+        with disposable_database.begin() as connection:
+            assert migration in apply_migrations(connection)["applied"]
+        async with AsyncSession(engine) as session:
+            service = await session.get(MonitoringService, "stopping")
+            assert service.active and service.stop_requested_at is not None
+            complete_stop(service)
+            assert service.operational_status["detail"] == "Monitor stopped."
+            await session.commit()
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

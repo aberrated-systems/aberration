@@ -115,8 +115,13 @@ async def reserve(session, revision: str) -> dict:
             updated_at=datetime.now(UTC),
         )
         session.add(operation)
-    services = await session.scalars(
-        select(MonitoringService).where(monitor_claim_condition())
+    services = await session.execute(
+        select(
+            MonitoringService.id,
+            MonitoringService.workload_id,
+            MonitoringService.launch_config,
+            MonitoringService.stop_requested_at,
+        ).where(monitor_claim_condition())
     )
     operation.monitors = [
         {

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal, get_args
 
 from sqlalchemy import (
     DDL,
@@ -226,6 +226,9 @@ event.listen(
 )
 
 
+MonitorStopReason = Literal["collection_changed", "run_failed", "worker_exited"]
+
+
 class MonitoringService(Base):
     __tablename__ = "services"
 
@@ -247,6 +250,7 @@ class MonitoringService(Base):
     stop_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    stop_reason: Mapped[MonitorStopReason | None] = mapped_column(Text, nullable=True)
     launch_config: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     # Desired workload state outlives a controller request.
     desired_state: Mapped[str] = mapped_column(
@@ -274,6 +278,12 @@ class MonitoringService(Base):
         CheckConstraint(
             "desired_state IN ('running', 'stopped', 'deleted')",
             name="ck_services_desired_state",
+        ),
+        CheckConstraint(
+            "stop_reason IS NULL OR (desired_state = 'stopped' "
+            "AND stop_requested_at IS NOT NULL "
+            f"AND stop_reason IN {get_args(MonitorStopReason)})",
+            name="ck_services_stop_reason",
         ),
     )
 
