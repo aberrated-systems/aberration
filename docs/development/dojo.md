@@ -48,6 +48,14 @@ Because agents optimizing a graph will naturally fit whatever feedback they can 
 - **Synthetic fault injection:** `POST /v1/dojo/datasets/{id}/faults` (and `replay_graph(faults=[...])`) plants reproducible `step`, `drift`, `gain`, `noise`, `spike`, `freeze`, `gap` and `out_of_range` anomalies scaled to short-term series noise, recording each fault automatically as a ground-truth label on a new dataset copy.
 - **Holdout protection:** `hide_labels` / `labels_hidden` blocks label reads, label-scored metrics and overlap-oracle writes from agent keys across all Dojo and replay endpoints.
 
+## Reproducing a graph replay
+
+Save the `manifest` returned by `POST /v1/components/replay-graph` or the `replay_graph` tool with the result. The `aberration.experiment/1` document contains the graph with its component pins, dataset and bindings, effective freshness and fuel settings, host and core revisions, and the models actually called. Chat keeps this information with the graph it evaluated. Editing the graph discards the old score from the new card.
+
+For repeatable comparisons, use a frozen dataset. Submit the same graph, dataset ID, bindings and `max_stale_ms` again. Compare `input_digest` (the exact CSV sent to the host), `labels_digest` (visible label intervals), `graph_digest`, host, core revision and `model_revisions` before comparing scores. Hidden labels never produce a digest for an agent. The manifest contains no raw time series. Archive inline CSV separately, and snapshot rolling history before retention removes it.
+
+Only successful inference calls contribute a model revision. A model that never ran during warmup is absent. A null or mutable revision cannot establish identical weights, so pin checkpoints to commits for reproducible experiments. The host rejects a change of revision for the same model within a replay.
+
 ## What comes next
 
 Planned extensions—each required to preserve the four boundary contracts above:

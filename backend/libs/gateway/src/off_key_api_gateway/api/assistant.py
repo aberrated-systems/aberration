@@ -253,14 +253,16 @@ class Shown:
             step["failed"] = True
         self.steps.append(step)
 
+    def _same_graph(self, graph: Mapping[str, Any]) -> dict[str, Any]:
+        if self.graph_part and self.graph_part.get("graph") == graph:
+            return dict(self.graph_part)
+        return {"graph": dict(graph)}
+
     def _saw_saved_graph(self, answered: Mapping[str, Any]) -> None:
         graph_doc = answered.get("graph")
         if not isinstance(graph_doc, Mapping):
             return
-        next_part: dict[str, Any] = {
-            **(self.graph_part or {}),
-            "graph": dict(graph_doc),
-        }
+        next_part = self._same_graph(graph_doc)
         if answered.get("id"):
             next_part["saved_graph_id"] = str(answered["id"])
         if answered.get("name"):
@@ -276,7 +278,9 @@ class Shown:
         if not isinstance(raw_graph, Mapping):
             return
         graph_doc = dict(raw_graph)
-        next_part: dict[str, Any] = {**(self.graph_part or {}), "graph": graph_doc}
+        next_part = self._same_graph(graph_doc)
+        next_part.pop("bindings", None)
+        next_part.pop("replay", None)
         if not next_part.get("name") and graph_doc.get("title"):
             next_part["name"] = str(graph_doc["title"])[:120]
         if isinstance(arguments.get("bindings"), Mapping):
@@ -297,6 +301,11 @@ class Shown:
             "label_evaluation",
         )
         replay_summary = {key: answered[key] for key in replay_keys if key in answered}
+        manifest = answered.get("manifest")
+        if isinstance(manifest, Mapping):
+            replay_summary["manifest"] = {
+                k: v for k, v in manifest.items() if k not in {"graph", "bindings"}
+            }
         if replay_summary:
             next_part["replay"] = replay_summary
         self.graph_part = next_part

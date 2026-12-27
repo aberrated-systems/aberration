@@ -21,6 +21,7 @@ export function AnomalyRow({ alarm, selected, canDelete, disabled, onSelect, onD
   const node = source && sourceNode(index, source);
   const description = anomalyDescription(alarm);
   const device = alarm.device_label ?? 'Removed source';
+  const exactTime = formatExactDateTime(alarm.timestamp);
   const filterHref = (key: string) => {
     const next = new URLSearchParams(location.pathname === '/anomalies' ? location.search : '');
     next.set('scope', key);
@@ -28,12 +29,12 @@ export function AnomalyRow({ alarm, selected, canDelete, disabled, onSelect, onD
     return `/anomalies?${next}`;
   };
   return <tr className={`rp-row${selected ? ' rp-selected' : ''}`}>
-    {canDelete && <td className="rp-select"><label className="rp-check"><input type="checkbox" aria-label={`Select ${device} at ${formatExactDateTime(alarm.timestamp)}`}
+    {canDelete && <td className="rp-select"><label className="rp-check"><input type="checkbox" aria-label={`Select ${device} at ${exactTime}`}
       checked={selected} disabled={disabled} onChange={onSelect} /></label></td>}
     <td className="rp-entity">
       {source ? <Link className="rp-source-link" state={state} to={anomalyReadingsHref(alarm, document)} title={`View ${device} at this event`}>
         {device}<ArrowUpRight size={12} aria-hidden="true" /></Link> : <span className="rp-source-name">{device}</span>}
-      <div className="rp-time"><time dateTime={alarm.timestamp} title={formatExactDateTime(alarm.timestamp)}>{formatTimeOfDay(alarm.timestamp)}</time></div>
+      <div className="rp-time"><time dateTime={alarm.timestamp} title={exactTime}>{formatTimeOfDay(alarm.timestamp)}</time></div>
     </td>
     <td className="rp-type"><Link state={state} to={anomalyHref(alarm.alarm_id)}>{description.title}</Link><small>{description.strategy}</small></td>
     <td className="rp-readings"><div>
@@ -45,7 +46,7 @@ export function AnomalyRow({ alarm, selected, canDelete, disabled, onSelect, onD
     <td className="rp-signal"><span className="rp-result" title={getAnomalyValueLabel(alarm.value_type)}>
       <span className="rp-result-label">{isProbabilityAnomalyValue(alarm.value_type) ? 'p' : isSilenceAnomalyValue(alarm.value_type) ? 'Quiet' : 'Score'}</span>{' '}
       <span className="rp-result-value">{formatAnomalyValue(alarm.value, alarm.value_type)}</span></span></td>
-    <td className="rp-actions"><ActionMenu label={`Actions for ${device} at ${formatExactDateTime(alarm.timestamp)}`} actions={[
+    <td className="rp-actions"><ActionMenu label={`Actions for ${device} at ${exactTime}`} actions={[
       { label: 'Copy anomaly link', onSelect: () => void copyAnomalyLink(alarm.alarm_id)
         .then(() => toast.success('Anomaly link copied')).catch(() => toast.error('The link could not be copied.')) },
       ...(node ? [{ label: `Filter to ${device}`, onSelect: () => onNavigate(filterHref(node.key)) }] : []),

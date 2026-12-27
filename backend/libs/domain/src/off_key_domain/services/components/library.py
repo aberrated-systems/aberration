@@ -60,6 +60,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ConflictError, NotFoundError, ValidationError
+from .experiments import replay_manifest
 from .monitors import (
     _graph_inputs,
     _required_graph_nodes,
@@ -804,6 +805,7 @@ class ComponentLibrary:
                 max_stale_ms=request.max_stale_ms,
             )
 
+        model_revisions: dict[str, str | None] = {}
         host_call_handler = None
         if graph_uses_remote_models(request.graph):
             primary_url, gpu_url = resolve_inference_urls()
@@ -817,7 +819,7 @@ class ComponentLibrary:
             )
             client = inference_router(url=primary_url, gpu_url=gpu_url)
             host_call_handler = lambda msg: handle_host_call(  # noqa: E731
-                msg, client, retryable_unavailable=False
+                msg, client, observed_revisions=model_revisions
             )
         await self.session.commit()
         ran = await self.sandbox.replay_graph(
@@ -869,6 +871,9 @@ class ComponentLibrary:
                 "label_evaluation": summary["label_evaluation"] if passed else None,
                 "peak_attributions": summary["peak_attributions"],
                 "recording": recording_ndjson,
+                "manifest": replay_manifest(
+                    request, csv, ran.lines, label_intervals, model_revisions, FUEL
+                ),
             }
         )
 

@@ -329,11 +329,29 @@ def graph_uses_remote_forecast(graph: Mapping[str, Any]) -> bool:
     return bool(graph_remote_forecast_models(graph))
 
 
+def _revision_error(
+    observed: dict[str, str | None] | None,
+    requested: str,
+    model: str,
+    revision: str | None,
+) -> dict[str, Any] | None:
+    if observed is None:
+        return None
+    if model != requested:
+        reason = f"Model {requested!r} returned a response for {model!r}."
+    elif observed.setdefault(model, revision) != revision:
+        reason = f"Model {model!r} changed revision during replay."
+    else:
+        return None
+    return {"ok": False, "error": reason, "retryable": False}
+
+
 def _handle_forecast_call(
     message: Mapping[str, Any],
     client: ForecastClient | InferenceRouter,
     *,
     retryable_unavailable: bool,
+    observed_revisions: dict[str, str | None] | None,
 ) -> dict[str, Any]:
     model = message.get("model")
     horizon = message.get("horizon")
@@ -355,6 +373,10 @@ def _handle_forecast_call(
         return {"ok": False, "error": str(exc), "retryable": retryable}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "retryable": False}
+    if error := _revision_error(
+        observed_revisions, model, response.model, response.revision
+    ):
+        return error
     return {
         "ok": True,
         "levels": list(response.levels),
@@ -367,6 +389,7 @@ def _handle_infer_call(
     client: ForecastClient | InferenceRouter,
     *,
     retryable_unavailable: bool,
+    observed_revisions: dict[str, str | None] | None,
 ) -> dict[str, Any]:
     task = message.get("task")
     if task != "score_window":
@@ -390,6 +413,10 @@ def _handle_infer_call(
         return {"ok": False, "error": str(exc), "retryable": retryable}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "retryable": False}
+    if error := _revision_error(
+        observed_revisions, model, scored.model, scored.revision
+    ):
+        return error
     reply: dict[str, Any] = {"ok": True, "scores": scored.scores}
     if scored.feature_scores is not None:
         reply["feature_scores"] = scored.feature_scores
@@ -401,6 +428,7 @@ def handle_host_call(
     forecast_client: ForecastClient | InferenceRouter | None,
     *,
     retryable_unavailable: bool = False,
+    observed_revisions: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Execute one stdio JSON-RPC call emitted by ``aberration-host``.
 
@@ -427,8 +455,14 @@ def handle_host_call(
         }
     if call == "forecast":
         return _handle_forecast_call(
-            message, forecast_client, retryable_unavailable=retryable_unavailable
+            message,
+            forecast_client,
+            retryable_unavailable=retryable_unavailable,
+            observed_revisions=observed_revisions,
         )
     return _handle_infer_call(
-        message, forecast_client, retryable_unavailable=retryable_unavailable
+        message,
+        forecast_client,
+        retryable_unavailable=retryable_unavailable,
+        observed_revisions=observed_revisions,
     )

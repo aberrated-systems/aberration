@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { originLabel, policyLabel, scopeKey, topicWithinPrefix, type RuleScope } from "@/domain/system/collectionRules";
-import type { RuleEdit } from "@/domain/system/collectionRules";
+import { originLabel, policyLabel, scopeKey, topicWithinPrefix, type RuleEdit, type RuleScope } from "@/domain/system/collectionRules";
 import type { SystemDocument, SystemRuntime } from "@/types/system";
 import type { CollectionPolicy } from "@/types/collection";
 import type { Recording } from "./useRecording";
@@ -10,9 +9,10 @@ import { POLL_SECONDS, recordingEdit, type Choice } from "./recordingEdits";
 type Props = { scope: RuleScope; ids: string[]; document: SystemDocument; runtime?: SystemRuntime;
   canEdit: boolean; recording: Recording };
 
-
 export function SourceRecordingInspector({ scope, ids, document, runtime, canEdit, recording }: Props) {
-  const rule = (runtime?.collection_rules ?? []).find(item => scopeKey(item.scope) === scopeKey(scope));
+  const rules = runtime?.collection_rules ?? [];
+  const currentScopeKey = scopeKey(scope);
+  const rule = rules.find(item => scopeKey(item.scope) === currentScopeKey);
   const own: Choice = rule?.policy?.mode ?? "inherit";
   const stored: Choice = scope.kind === "broker" && own === "inherit" ? "off" : own;
   // The picked option stays selected while it saves or waits for the monitor confirmation.
@@ -28,14 +28,14 @@ export function SourceRecordingInspector({ scope, ids, document, runtime, canEdi
   const saved = rule?.policy?.interval_seconds ?? (polled ? POLL_SECONDS : 10);
   const [interval, setIntervalText] = useState(String(saved));
   const selected = ids.flatMap(id => runtime?.bindings?.[id] ?? []);
-  const enabled = selected.filter(item => item.policy.mode !== "off").length;
   // The rate is summarised over the readings that record; the checkboxes show which ones those are.
   const recorded = selected.filter(item => item.policy.mode !== "off");
+  const enabled = recorded.length;
   const sameRate = (left: CollectionPolicy, right: CollectionPolicy) => left.mode === right.mode
     && (left.mode !== "sample" || left.interval_seconds === right.interval_seconds);
   const uniform = recorded.length && recorded.every(item => sameRate(item.policy, recorded[0]!.policy)) ? recorded[0]!.policy : undefined;
   const excluded = ids.filter(id => runtime?.bindings?.[id]?.policy_origin?.needs_review);
-  const exceptions = (runtime?.collection_rules ?? []).filter(item => item.policy && scopeKey(item.scope) !== scopeKey(scope)
+  const exceptions = rules.filter(item => item.policy && scopeKey(item.scope) !== currentScopeKey
     && item.scope.broker_id === scope.broker_id && (scope.kind === "broker" || scope.kind === "topic"
       && (item.scope.kind === "topic" ? topicWithinPrefix(item.scope.topic_prefix ?? "", scope.topic_prefix ?? "")
         : ids.includes(item.scope.reading_id ?? "")))).length;
@@ -102,7 +102,7 @@ export function SourceRecordingInspector({ scope, ids, document, runtime, canEdi
     {canEdit && <>
       <div className="source-recording-choice" role="radiogroup" aria-label="Recording" aria-busy={busy}>
         {options.map(([value, label]) => <div key={value} className={`source-recording-option${choice === value ? " is-selected" : ""}`}>
-          <label><input type="radio" name={`recording-${scopeKey(scope)}`} value={value} checked={choice === value}
+          <label><input type="radio" name={`recording-${currentScopeKey}`} value={value} checked={choice === value}
             disabled={busy} onChange={() => choose(value)} />{label}</label>
           {/* The interval sits beside its option, not inside the label, so typing in it never picks an option. */}
           {value === "sample" && <span className="source-recording-interval">

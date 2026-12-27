@@ -97,7 +97,7 @@ export const DynamicTelemetryChart: React.FC<DynamicTelemetryChartProps> = ({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        const [entry] = entries;
+        const entry = entries[entries.length - 1];
         if (entry) setIsChartVisible(entry.isIntersecting);
       },
       { rootMargin: "600px 0px" },

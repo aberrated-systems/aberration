@@ -58,10 +58,11 @@ def _created_at(service: MonitoringService) -> str | None:
     return as_utc(service.created_at).isoformat() if service.created_at else None
 
 
-async def find_service(session, service_id: str):
-    result = await session.execute(
-        select(MonitoringService).where(MonitoringService.id == service_id)
-    )
+async def find_service(session, service_id: str, *, for_update: bool = False):
+    query = select(MonitoringService).where(MonitoringService.id == service_id)
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    result = await session.execute(query)
     return result.scalars().first()
 
 

@@ -2,14 +2,12 @@
 
 from off_key_core.db.base import get_async_session_local
 from off_key_core.db.models import MonitoringService
-from off_key_core.db.pipeline_claims import monitor_claim_condition
-from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
-from sqlalchemy import update
+from off_key_core.db.pipeline_locks import lock_execution_records
 
 from ...errors import InfrastructureError
 from .monitor_intent import (
     complete_stop,
-    request_stop_values,
+    request_stops,
     retire_workload,
 )
 from .radar_workloads import RadarWorkloadManager
@@ -27,15 +25,7 @@ class CollectionMonitorService:
         sessions = get_async_session_local()
         ids = [item["id"] for item in affected]
         async with sessions.begin() as session:
-            await session.execute(
-                update(MonitoringService)
-                .where(
-                    MonitoringService.id.in_(ids),
-                    monitor_claim_condition(),
-                    MonitoringService.desired_state != "deleted",
-                )
-                .values(**request_stop_values())
-            )
+            await session.execute(request_stops(ids, "collection_changed"))
 
         # At this point the catalogue caller has only prepared/validated a change.
         # Persisted stop intent survives cancellation; release its catalogue and
@@ -69,8 +59,7 @@ class CollectionMonitorService:
                         and monitor.stop_requested_at is not None
                         and monitor.desired_state == "stopped"
                     ):
-                        complete_stop(monitor)
-                        await complete_stopped_runs(session, [monitor_id])
+                        await complete_stop(session, monitor)
             except Exception as exc:
                 raise InfrastructureError(
                     "The catalog was not applied. Monitor stops are saved and will "

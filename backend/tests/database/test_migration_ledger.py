@@ -15,6 +15,9 @@ APPLIED_CHECKSUMS = {
     "002_drop_retired_pipeline_and_dojo_tables.sql": (
         "ea2823e62dd6b863af8aee4e1ad896e1234d39a85f9964e6a7f50cace8e72403"
     ),
+    "003_monitor_stop_reason.sql": (
+        "0be07885593abfba9a7fb7032a3f884614e17d28743d6736a0592461a1957453"
+    ),
 }
 
 
