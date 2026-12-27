@@ -151,8 +151,13 @@ WORKDIR /app
 
 FROM runtime AS core
 COPY --from=components --chmod=u=rwX,go=rX release/*.wasm /usr/local/share/aberration/components/
+COPY --from=components --chmod=u=rwX,go=rX template/src/lib.rs /usr/local/share/aberration/sdk/template/src/lib.rs
+COPY --from=components --chmod=u=rwX,go=rX wit/component.wit /usr/local/share/aberration/sdk/wit/component.wit
+ENV COMPONENTS_DIR=/usr/local/share/aberration/sdk
 ENV COMPONENT_LIBRARY_DIR=/usr/local/share/aberration/components
-RUN sha256sum "$COMPONENT_LIBRARY_DIR"/*.wasm
+RUN sha256sum "$COMPONENT_LIBRARY_DIR"/*.wasm \
+    && test -s "$COMPONENTS_DIR/template/src/lib.rs" \
+    && test -s "$COMPONENTS_DIR/wit/component.wit"
 
 FROM core AS radar
 COPY --from=components-host /usr/local/bin/aberration-host /usr/local/bin/aberration-host

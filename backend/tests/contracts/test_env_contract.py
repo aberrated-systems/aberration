@@ -19,15 +19,18 @@ SERVICES = {
     "mqtt-radar": ("services/radar",),
     "forecast": ("services/forecast/service",),
 }
-COMPOSE_FILES = ("docker-compose.yml", "dev/local/compose.yml")
+COMPOSE_FILES = (
+    "docker-compose.yml",
+    "docker-compose.sandbox.yml",
+    "dev/local/compose.yml",
+)
 # Everything that reads or sets a documented variable.
 DOC_SOURCES = (
     BACKEND / "libs",
     BACKEND / "services",
     ROOT / "infra/ansible",
     ROOT / "infra/stack",
-    ROOT / "docker-compose.yml",
-    ROOT / "dev/local/compose.yml",
+    *(ROOT / name for name in COMPOSE_FILES),
     ROOT / ".env.example",
 )
 
@@ -67,6 +70,21 @@ def test_compose_passes_only_variables_the_service_reads(compose_file, service):
         if not re.search(rf"\b{re.escape(key)}\b", code)
     ]
     assert unread == []
+
+
+def test_sandbox_overlay_only_grants_core_access_to_the_socket_directory():
+    services = load_compose(ROOT / "docker-compose.sandbox.yml")["services"]
+    assert set(services) == {"core"}
+    core = services["core"]
+    assert set(core) == {"environment", "volumes", "group_add"}
+    [mount] = core["volumes"]
+    assert mount["type"] == "bind"
+    assert mount["read_only"]
+    assert not mount["bind"]["create_host_path"]
+    assert (
+        core["environment"]["COMPONENT_SANDBOX_SOCKET"]
+        == mount["target"] + "/worker.sock"
+    )
 
 
 def test_environment_reference_names_only_read_or_set_variables():

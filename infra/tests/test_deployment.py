@@ -84,6 +84,38 @@ def read_configuration(directory):
     }
 
 
+class ComponentSandboxTests(unittest.TestCase):
+    def test_only_opted_in_core_services_mount_the_local_worker(self):
+        target = "/run/aberration-sandbox"
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                overrides = {"component_sandbox_enabled": True} if enabled else {}
+                result, _ = render(directory, "prod", **overrides)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                model = read_configuration(directory)["swarm_config"]
+                for name, service in model["services"].items():
+                    socket = service.get("environment", {}).get(
+                        "COMPONENT_SANDBOX_SOCKET"
+                    )
+                    mounts = [
+                        mount
+                        for mount in service.get("volumes", [])
+                        if mount["target"] == target
+                    ]
+                    if enabled and name == "core":
+                        self.assertEqual(socket, f"{target}/worker.sock")
+                        self.assertEqual(len(mounts), 1)
+                        self.assertEqual(mounts[0]["type"], "bind")
+                        self.assertEqual(
+                            mounts[0]["source"], "/run/off-key/component-sandbox"
+                        )
+                        self.assertTrue(mounts[0]["read_only"])
+                    else:
+                        self.assertIsNone(socket)
+                        self.assertEqual(mounts, [])
+
+
 class DeploymentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -51,7 +51,7 @@ flowchart TB
   sources[("External MQTT & HTTP sources")]
 
   subgraph serve ["Serve, control & collect"]
-    frontend["frontend<br/>React web app"] -- "/api → /v1" --> core["core (aberration-core)<br/>API/MCP, control, direct collector & sandbox"]
+    frontend["frontend<br/>React web app"] -- "/api → /v1" --> core["core (aberration-core)<br/>API/MCP, control & direct collector"]
   end
 
   subgraph detect ["Detect & infer"]
@@ -71,7 +71,7 @@ flowchart TB
 | Service | Responsibility | Scaling model |
 | --- | --- | --- |
 | `frontend` | Serves the React web app and proxies `/api` to `core`. | One replica |
-| `core` (`aberration-core`) | Composable backend runtime (`--role all \| api \| control \| ingest \| migrate`). Serves the `/v1` HTTP API and `/v1/mcp` MCP endpoint, runs the hosted chat assistant and component build/replay sandbox, reconciles monitor lifecycles, and collects MQTT/HTTP/push telemetry directly into TimescaleDB. | One replica by default; roles can split across containers |
+| `core` (`aberration-core`) | Composable backend runtime (`--role all \| api \| control \| ingest \| migrate`). Serves the `/v1` HTTP API and `/v1/mcp` MCP endpoint, runs the hosted chat assistant, delegates component builds and replays to the [optional sandbox](operations/deployment-modes.md#component-builds-and-replays), reconciles monitor lifecycles, and collects MQTT/HTTP/push telemetry directly into TimescaleDB. | One replica by default; roles can split across containers |
 | `mqtt-radar` | RADAR worker pool. Each replica leases `radar_workloads` rows from the database and runs each monitor as an isolated child process executing `aberration-host`. | Horizontal: add replicas to run more monitors |
 | `forecast` | Model inference service (`off-key-forecast`) serving pretrained forecasting checkpoints (Timestral) and multivariate sliding-window scorers so model weights stay out of worker images. | Optional locally; one replica (plus optional GPU worker) in production |
 | `timescaledb` | Stores all durable state: catalogue, credentials, telemetry hypertables, evidence, alarms, component library, Dojo datasets, chats and workload leases. | Single primary node with WAL archiving |

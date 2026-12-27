@@ -7,12 +7,15 @@ changed; elsewhere they are skipped.
 
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
 from off_key_core.config.components import ComponentSettings
 from off_key_domain.services.components.replays import failure, readings_csv
 from off_key_domain.services.components.sandbox import Sandbox
+from off_key_domain.services.components.sandbox_socket import SocketSandbox
+from off_key_domain.services.components.sandbox_worker import check, listen
 
 COMPONENTS = Path(__file__).parents[3] / "components"
 HOST = COMPONENTS / "target" / "release" / "aberration-host"
@@ -33,6 +36,17 @@ def sandbox(tmp_path_factory):
             COMPONENT_HOST=HOST,
         )
     )
+
+
+@needs_toolchain
+async def test_a_worker_can_run_the_deployment_check_across_the_socket(sandbox):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "worker.sock"
+        client = SocketSandbox(
+            ComponentSettings(COMPONENTS_DIR=COMPONENTS, COMPONENT_SANDBOX_SOCKET=path)
+        )
+        async with listen(sandbox, path):
+            await check(client)
 
 
 @needs_toolchain

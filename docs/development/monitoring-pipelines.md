@@ -92,7 +92,7 @@ Two built-in component types delegate heavy numerical or neural inference to `of
 
 ## Sealed compilation and replay sandbox
 
-Custom Rust components submitted via `POST /v1/components` (`write_component`) are compiled and single-component replayed inside `off_key_domain/services/components/sandbox.py`:
+The [optional component worker](../operations/deployment-modes.md#component-builds-and-replays) receives a build, single-component replay or pinned graph replay on a private Unix socket. It accepts length-prefixed JSON frames up to 96 MiB. Core handles model requests on the same connection. The worker runs each job through `off_key_domain/services/components/sandbox.py`.
 
 1. **Source guard (`source_check.py`):** caps `src/lib.rs` at 200,000 characters and rejects `include!`, `include_str!`, `include_bytes!`, `macro_rules!`, external `mod name;`, crate-level `#![...]` attributes and non-allowlisted proc macros before invoking `rustc`.
 2. **Namespace & chroot isolation:** builds and replays execute inside `unshare --user --map-root-user --net --mount --pid --fork --kill-child` and `chroot` onto a 64 MiB `tmpfs` containing read-only bind mounts of `/usr`, the pinned Rust toolchain, the offline Cargo crate cache (`CARGO_NET_OFFLINE=true`), `COMPONENTS_DIR` (`components/`) and a persistent build cache (`COMPONENT_BUILD_DIR`) so incremental edits compile in under a second.
