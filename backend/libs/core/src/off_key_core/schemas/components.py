@@ -346,7 +346,7 @@ class GraphReplayManifest(BaseModel):
         description="SHA-256 of the exact UTF-8 CSV given to the host."
     )
     labels_digest: str | None = Field(
-        description="Digest of visible label intervals only."
+        description="Digest of visible label intervals overlapping the replay window."
     )
     max_stale_ms: int | None
     fuel: int

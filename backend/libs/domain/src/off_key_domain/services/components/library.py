@@ -53,6 +53,7 @@ from off_key_core.schemas.components import (
     VersionRef,
 )
 from off_key_core.utils.forecast_client import inference_router
+from off_key_core.utils.timestamps import as_utc
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,12 +67,22 @@ from .monitors import (
     required_artifacts,
     resolve_inference_urls,
 )
-from .replays import PORT_NAME, failure, readings_csv, summarize, summarize_graph
+from .replay_limits import validate_dataset_replay
+from .replays import (
+    PORT_NAME,
+    failure,
+    graph_failure,
+    readings_csv,
+    summarize,
+    summarize_graph,
+)
 from .reviewer import ComponentReviewer, ComponentReviewRequest
 from .sandbox import Sandbox, get_sandbox
 from .source_check import problems
 
 FUEL = 10_000_000
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+MILLISECOND = timedelta(milliseconds=1)
 DEFAULT_LEVEL = "ask"
 NUMERIC_INPUTS = {"value", "features", "score", "p-value"}
 LISTED = 200
@@ -110,6 +121,10 @@ request_component_review hands it to the promotion policy."""
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _dataset_millis(timestamp: datetime) -> int:
+    return (as_utc(timestamp) - EPOCH) // MILLISECOND
 
 
 def version_string(version: int) -> str:
@@ -595,7 +610,7 @@ class ComponentLibrary:
             .limit(limit)
         )
         return [
-            (int(timestamp.timestamp() * 1000), float(value))
+            (_dataset_millis(timestamp), float(value))
             for timestamp, value in reversed(rows.all())
             if value is not None and math.isfinite(value)
         ]
@@ -605,7 +620,7 @@ class ComponentLibrary:
         caller: User | Agent,
         dataset_id: str,
         column_specs: list[tuple[str, str]],
-        each: int,
+        budget: int,
     ) -> tuple[dict[str, list[tuple[int, float]]], list[tuple[int, int]] | None]:
         dataset = await self.session.get(DojoDataset, dataset_id)
         if dataset is None:
@@ -626,14 +641,22 @@ class ComponentLibrary:
             if series.reading_id:
                 by_ref[series.reading_id] = series
         columns: dict[str, list[tuple[int, float]]] = {}
+        remaining = budget
         for col_name, ref in column_specs:
             matched = by_ref.get(ref)
             if matched is None:
                 raise ValidationError(
                     f"Dataset {dataset.id} has no series matching {ref!r}."
                 )
-            columns[col_name] = await self._dataset_series_values(matched.id, each)
-            if not columns[col_name]:
+            values = await self._dataset_series_values(matched.id, remaining + 1)
+            if len(values) > remaining:
+                raise ValidationError(
+                    f"The bound series exceed the replay limit of {budget:,} values. "
+                    "Choose a smaller dataset or bind fewer readings."
+                )
+            remaining -= len(values)
+            columns[col_name] = values
+            if not values:
                 raise ValidationError(
                     f"Series {matched.name!r} in dataset {dataset.id} has no values."
                 )
@@ -652,10 +675,7 @@ class ComponentLibrary:
             .all()
         )
         intervals = [
-            (
-                int(label.start_at.timestamp() * 1000),
-                int(label.end_at.timestamp() * 1000),
-            )
+            (_dataset_millis(label.start_at), _dataset_millis(label.end_at))
             for label in labels
         ]
         return columns, intervals or None
@@ -752,12 +772,13 @@ class ComponentLibrary:
                 for input_id, width in expected_inputs
                 for idx, ref in enumerate(request.bindings[input_id])
             ]
-            each = max(max_ticks // max(len(column_specs), 1), 1)
             if request.dataset_id is not None:
                 columns, label_intervals = await self._load_dataset_columns(
-                    caller, request.dataset_id, column_specs, each
+                    caller, request.dataset_id, column_specs, max_ticks
                 )
+                validate_dataset_replay(request.graph, expected_inputs, columns)
             else:
+                each = max(max_ticks // max(len(column_specs), 1), 1)
                 columns = await self._load_history_columns(
                     column_specs, start, end, request.days, each
                 )
@@ -791,14 +812,21 @@ class ComponentLibrary:
             FUEL,
             host_call_handler=host_call_handler,
         )
+        failed = graph_failure(ran.lines, times, ran.failure)
+        labels = [
+            (start_ms, end_ms)
+            for start_ms, end_ms in label_intervals or ()
+            if times and start_ms <= times[-1] and end_ms >= times[0]
+        ]
         summary = summarize_graph(
             ran.lines,
-            labels=label_intervals,
+            labels=labels if failed is None else None,
             graph=request.graph,
             bindings=request.bindings,
         )
-        failed = summary["stopped"] or failure(ran.failure)
+        failed = summary["stopped"] or failed
         ticks = summary["ticks"]
+        passed = failed is None and ticks == len(times) and bool(times)
         actual_start = datetime.fromtimestamp(times[0] / 1000, UTC) if times else start
         actual_end = datetime.fromtimestamp(times[-1] / 1000, UTC) if times else end
         span_days = max((actual_end - actual_start).total_seconds() / 86400.0, 0.0)
@@ -810,12 +838,12 @@ class ComponentLibrary:
         return GraphReplayView.model_validate(
             {
                 "ticks": ticks,
-                "passed": failed is None and ticks == len(times) and bool(times),
+                "passed": passed,
                 "failure": failed,
                 "fired_count": summary["fired_count"],
                 "fired_per_day": (
                     round(summary["fired_count"] / span_days, 3)
-                    if span_days > 0
+                    if passed and span_days > 0
                     else None
                 ),
                 "fired": summary["fired"],
@@ -823,11 +851,11 @@ class ComponentLibrary:
                 "start": actual_start,
                 "end": actual_end,
                 "seconds": round(ran.seconds, 3),
-                "label_evaluation": summary["label_evaluation"],
+                "label_evaluation": summary["label_evaluation"] if passed else None,
                 "peak_attributions": summary["peak_attributions"],
                 "recording": recording_ndjson,
                 "manifest": replay_manifest(
-                    request, csv, ran.lines, label_intervals, model_revisions, FUEL
+                    request, csv, ran.lines, labels, model_revisions, FUEL
                 ),
             }
         )

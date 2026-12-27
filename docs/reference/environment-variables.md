@@ -124,7 +124,7 @@ The [optional component worker](../operations/deployment-modes.md#component-buil
 | `COMPONENT_HOST` | Unset | Path to the `aberration-host` Wasmtime runner binary (`/usr/local/bin/aberration-host` in `components/Dockerfile`) |
 | `COMPONENT_BUILD_SECONDS` | `90` | Wall-clock timeout in seconds per sandbox `cargo build` |
 | `COMPONENT_REPLAY_SECONDS` | `30` | Wall-clock timeout in seconds per sandbox component or graph replay |
-| `COMPONENT_REPLAY_TICKS` | `200000` | Maximum recent ticks evaluated in a single sandbox replay |
+| `COMPONENT_REPLAY_TICKS` | `200000` | Maximum inline CSV ticks or total bound input values per replay. History selects recent values. Oversized Dojo inputs are rejected. |
 | `COMPONENT_BUILD_MEMORY_MB` | `3072` | Virtual address-space ceiling (MiB) per build subprocess (size container memory limit above this value when enabling live builds) |
 
 ## PostgreSQL and TimescaleDB

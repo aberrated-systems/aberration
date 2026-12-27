@@ -103,6 +103,22 @@ async def test_visible_label_edits_change_the_manifest_but_holdouts_stay_private
     assert hidden.labels_digest is None
 
 
+async def test_manifest_ignores_labels_outside_the_replayed_window():
+    request = GraphReplayCreate(
+        graph=GRAPH, bindings={"x": ["sensor"]}, dataset_id="frozen"
+    )
+    overlapping = [(990, 1010)]
+    outside = [(900, 999), (1001, 1100)]
+    baseline = await replay(request, overlapping)
+    extended = await replay(request, [outside[0], *overlapping, outside[1]])
+    unlabelled = await replay(request, outside)
+    assert baseline.manifest.labels_digest is not None
+    assert extended.label_evaluation == baseline.label_evaluation
+    assert extended.manifest.labels_digest == baseline.manifest.labels_digest
+    assert unlabelled.label_evaluation is None
+    assert unlabelled.manifest.labels_digest is None
+
+
 @pytest.mark.parametrize("task", ["forecast", "infer"])
 def test_observe_real_model_revision_and_refuse_mixed_revisions(task):
     client = Mock()
