@@ -30,7 +30,7 @@ def replay_manifest(
         core_revision=os.getenv("OFF_KEY_REVISION"),
         source="inline" if inline else source,
         dataset_id=request.dataset_id,
-        bindings=None if inline else request.bindings,
+        bindings=request.bindings,
         input_digest=f"sha256:{sha256(csv.encode()).hexdigest()}",
         labels_digest=f"sha256:{digest(labels)}" if labels else None,
         max_stale_ms=None if inline else request.max_stale_ms,

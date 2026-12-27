@@ -27,7 +27,12 @@ CSV = "time,x\n1000,123.5\n"
 
 async def replay(request, labels=None):
     sandbox = AsyncMock()
-    sandbox.replay_graph.return_value = Ran(lines=[HEADER, {"time": 1000, "ports": {}}])
+    tick = {
+        "time": 1000,
+        "ports": {},
+        "attributions": [{"node": "a", "score": 1.0, "feature_scores": [1.0]}],
+    }
+    sandbox.replay_graph.return_value = Ran(lines=[HEADER, tick])
     library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
     library._resolve_graph_artifacts = AsyncMock(return_value={})
     library._load_dataset_columns = AsyncMock(
@@ -57,6 +62,29 @@ async def test_inline_manifest_fingerprints_the_csv_without_raw_values(
         request.model_copy(update={"readings_csv": CSV.replace("123.5", "123.6")})
     )
     assert changed.manifest.input_digest != manifest.input_digest
+
+
+@pytest.mark.parametrize(
+    ("bindings", "target"),
+    [({"x": ["sensor-a"]}, "sensor-a"), ({"x": ["sensor-b"]}, "sensor-b"), (None, "x")],
+)
+async def test_inline_manifest_preserves_sensor_attribution(bindings, target):
+    result = await replay(
+        GraphReplayCreate(graph=GRAPH, readings_csv=CSV, bindings=bindings)
+    )
+    manifest = result.manifest
+    assert result.peak_attributions[0].target == target
+    assert manifest.bindings == bindings
+    assert manifest.input_digest == "sha256:" + sha256(CSV.encode()).hexdigest()
+    assert "123.5" not in manifest.model_dump_json()
+
+    repeated = await replay(
+        GraphReplayCreate(
+            graph=manifest.graph, readings_csv=CSV, bindings=manifest.bindings
+        )
+    )
+    assert repeated.peak_attributions == result.peak_attributions
+    assert repeated.manifest.input_digest == manifest.input_digest
 
 
 async def test_visible_label_edits_change_the_manifest_but_holdouts_stay_private():
