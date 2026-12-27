@@ -2,13 +2,15 @@
 
 import asyncio
 import json
+import socket
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from off_key_core.config.components import ComponentSettings
-from off_key_domain.services.components import sandbox
+from off_key_domain.errors import PayloadTooLargeError
+from off_key_domain.services.components import sandbox, sandbox_socket, sandbox_worker
 from off_key_domain.services.components.sandbox import (
     Built,
     Ran,
@@ -18,10 +20,15 @@ from off_key_domain.services.components.sandbox import (
 from off_key_domain.services.components.sandbox_socket import (
     MAX_FRAME,
     Answer,
+    Ready,
     SocketSandbox,
     receive,
 )
-from off_key_domain.services.components.sandbox_worker import check, listen
+from off_key_domain.services.components.sandbox_worker import (
+    _bound_socket,
+    check,
+    listen,
+)
 
 COMPONENTS = Path(__file__).parents[3] / "components"
 WASM = b"\0asm\xff\x80"
@@ -94,12 +101,54 @@ async def test_worker_relays_model_calls_to_core_and_preserves_partial_failure(
     assert result == stopped
 
 
-async def test_worker_refuses_to_replace_an_existing_socket(local, path):
+async def test_worker_reclaims_a_socket_after_a_crash(local, path, client):
+    with socket.socket(socket.AF_UNIX) as previous:
+        previous.bind(str(path))
+        previous.listen()
+    async with listen(local, path):
+        await client.ready()
+    assert not path.exists()
+
+
+async def test_worker_refuses_to_replace_an_existing_socket(local, path, client):
     async with listen(local, path):
         with pytest.raises(OSError):
             async with listen(local, path):
                 pytest.fail("A second worker must not displace a running worker")
-        assert path.is_socket()
+        await client.ready()
+
+
+def test_second_worker_cannot_claim_a_socket_during_startup(path):
+    with _bound_socket(path):
+        inode = path.stat().st_ino
+        with pytest.raises(OSError), _bound_socket(path):
+            pytest.fail("A second worker must not displace a starting worker")
+        assert path.stat().st_ino == inode
+
+
+def test_worker_leaves_an_unrelated_listener_running(path):
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        inode = path.stat().st_ino
+        with pytest.raises(OSError), _bound_socket(path):
+            pytest.fail("A worker must not displace a listening socket")
+        assert path.stat().st_ino == inode
+
+
+def test_worker_leaves_files_and_symlinks_alone(path):
+    path.write_text("keep")
+    with pytest.raises(OSError), _bound_socket(path):
+        pytest.fail("A worker must not replace a file")
+    assert path.read_text() == "keep"
+    path.unlink()
+    other = path.with_name("other.sock")
+    with socket.socket(socket.AF_UNIX) as previous:
+        previous.bind(str(other))
+    path.symlink_to(other)
+    with pytest.raises(OSError), _bound_socket(path):
+        pytest.fail("A worker must not replace a symlink")
+    assert path.is_symlink() and other.is_socket()
 
 
 async def test_worker_requires_a_private_directory_and_a_local_sandbox(
@@ -149,10 +198,20 @@ async def test_refuse_a_broken_worker_before_opening_its_socket(local, path):
             "settings": {},
             "fuel": 10_000_001,
         },
+        {
+            "operation": "replay",
+            "wasm": "AAAA",
+            "csv": "7" * 17,
+            "settings": {},
+            "fuel": 1000,
+        },
         None,
     ],
 )
-async def test_untrusted_frames_cannot_change_worker_paths_or_limits(local, path, job):
+async def test_untrusted_frames_cannot_change_worker_paths_or_limits(
+    local, path, job, monkeypatch
+):
+    monkeypatch.setattr(sandbox_socket, "MAX_OUTPUT", 16)
     async with listen(local, path):
         local.reset_mock()
         reader, writer = await asyncio.open_unix_connection(path)
@@ -190,6 +249,71 @@ async def test_busy_worker_refuses_more_work_without_queuing_it(local, path, cli
             done.set()
             await pending
         await client.ready()
+
+
+async def test_stalled_worker_cannot_extend_the_replay_deadline(client, monkeypatch):
+    sender, stalled = socket.socketpair()
+    with stalled:
+        sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        reader, writer = await asyncio.open_unix_connection(sock=sender)
+        monkeypatch.setattr(
+            asyncio, "open_unix_connection", AsyncMock(return_value=(reader, writer))
+        )
+        monkeypatch.setattr(sandbox_socket, "deadline", lambda *_: 0)
+        with pytest.raises(SandboxUnavailable):
+            await asyncio.wait_for(client.replay(WASM, "0" * (1 << 20), {}, 1000), 1)
+        assert writer.transport.get_write_buffer_size() == 0
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_worker_closes_a_stalled_response(local, path, monkeypatch, invalid):
+    release = asyncio.Event()
+
+    async def stalled(answer, writer):
+        await release.wait()
+
+    monkeypatch.setattr(Answer, "send", stalled)
+    monkeypatch.setattr(sandbox_worker, "deadline", lambda *_: 0)
+    async with listen(local, path):
+        reader, writer = await asyncio.open_unix_connection(path)
+        try:
+            if invalid:
+                writer.write((0).to_bytes(4))
+            else:
+                await Ready().send(writer)
+            assert await asyncio.wait_for(reader.read(1), 2) == b""
+        finally:
+            release.set()
+            writer.close()
+
+
+@pytest.mark.parametrize("graph", [False, True])
+async def test_oversized_readings_are_rejected_without_exposing_values(
+    local, path, client, graph, monkeypatch
+):
+    async def replay(csv):
+        if graph:
+            await client.replay_graph({}, {}, csv, 1000)
+        else:
+            await client.replay(WASM, csv, {}, 1000)
+
+    csv = "time,x\n1000,777\n"
+    monkeypatch.setattr(sandbox_socket, "MAX_OUTPUT", len(csv))
+    async with listen(local, path):
+        await replay(csv)
+    with pytest.raises(PayloadTooLargeError, match="shorter") as error:
+        await replay(csv + "7")
+    assert "777" not in str(error.value)
+    assert error.value.__context__ is None
+
+
+async def test_oversized_encoded_job_reports_the_replay_limit(
+    local, path, client, monkeypatch
+):
+    monkeypatch.setattr(sandbox_socket, "MAX_FRAME", 128)
+    async with listen(local, path):
+        with pytest.raises(PayloadTooLargeError, match="shorter"):
+            await client.replay_graph({"title": "a" * 128}, {}, "time,x\n1,2\n", 1000)
 
 
 async def test_an_interrupted_probe_never_marks_the_worker_ready(tmp_path, monkeypatch):

@@ -6,8 +6,9 @@ from typing import Annotated, Any, Literal
 
 from off_key_core.config.components import ComponentSettings
 from off_key_core.schemas.components import MAX_SOURCE
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
+from ...errors import PayloadTooLargeError
 from .sandbox import (
     MAX_HOST_CALLS,
     MAX_OUTPUT,
@@ -26,12 +27,21 @@ ArtifactName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 
 class Message(BaseModel):
     model_config = ConfigDict(
-        extra="forbid", strict=True, ser_json_bytes="base64", val_json_bytes="base64"
+        extra="forbid",
+        strict=True,
+        hide_input_in_errors=True,
+        ser_json_bytes="base64",
+        val_json_bytes="base64",
     )
 
     async def send(self, writer: asyncio.StreamWriter) -> None:
         body = self.model_dump_json().encode()
         if len(body) > MAX_FRAME:
+            if isinstance(self, Readings):
+                raise PayloadTooLargeError(
+                    f"The replay job exceeds {MAX_FRAME >> 20} MiB. "
+                    "Choose a shorter time range or use fewer components."
+                )
             raise SandboxUnavailable("The component job exceeds the worker size limit.")
         writer.write(len(body).to_bytes(4))
         writer.write(body)
@@ -56,8 +66,18 @@ class Build(Message):
 
 
 class Readings(Message):
-    csv: str = Field(max_length=MAX_OUTPUT)
+    csv: str
     fuel: int = Field(ge=1, le=10_000_000)
+
+    @field_validator("csv")
+    @classmethod
+    def limit_readings(cls, csv: str) -> str:
+        if len(csv) > MAX_OUTPUT:
+            raise PayloadTooLargeError(
+                f"The replay readings exceed {MAX_OUTPUT >> 20} MiB. "
+                "Choose a shorter time range or use fewer readings."
+            )
+        return csv
 
 
 class Replay(Readings):
@@ -118,9 +138,12 @@ class SocketSandbox(Sandbox):
                         reply = await asyncio.to_thread(handler, answer.call)
                         await ModelReply(reply=reply).send(writer)
                 finally:
-                    writer.close()
-                    with contextlib.suppress(OSError):
-                        await writer.wait_closed()
+                    if writer.transport.get_write_buffer_size():
+                        writer.transport.abort()
+                    else:
+                        writer.close()
+                        with contextlib.suppress(OSError):
+                            await writer.wait_closed()
         except (OSError, EOFError, ValueError) as exc:
             raise SandboxUnavailable(UNAVAILABLE) from exc
         raise SandboxUnavailable(UNAVAILABLE)

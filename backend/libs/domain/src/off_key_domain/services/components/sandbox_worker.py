@@ -3,12 +3,16 @@
 import argparse
 import asyncio
 import contextlib
+import errno
+import fcntl
 import os
 import signal
 import socket
+import stat
 from hashlib import sha256
 from pathlib import Path
 
+from ...errors import PayloadTooLargeError
 from .sandbox import Sandbox, SandboxUnavailable, get_sandbox
 from .sandbox_socket import (
     JOBS,
@@ -110,9 +114,20 @@ async def listen(sandbox: Sandbox, path: Path):
                 async with asyncio.timeout(deadline(sandbox.settings, job)):
                     answer = await _run(sandbox, job, reader, writer)
                     await answer.send(writer)
-        except (ValueError, EOFError, OSError, SandboxUnavailable):
-            with contextlib.suppress(OSError):
-                await Answer(unavailable=True).send(writer)
+        except TimeoutError:
+            writer.transport.abort()
+        except (
+            ValueError,
+            EOFError,
+            OSError,
+            SandboxUnavailable,
+            PayloadTooLargeError,
+        ):
+            try:
+                async with asyncio.timeout(1):
+                    await Answer(unavailable=True).send(writer)
+            except OSError:
+                writer.transport.abort()
         finally:
             writer.close()
 
@@ -121,18 +136,40 @@ async def listen(sandbox: Sandbox, path: Path):
             yield
 
 
+def _unlink_if_unchanged(path: Path, entry: os.stat_result) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        if os.path.samestat(entry, path.lstat()):
+            path.unlink()
+
+
+def _remove_stale_socket(path: Path) -> None:
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(entry.st_mode):
+        return
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.setblocking(False)
+        if probe.connect_ex(str(path)) == errno.ECONNREFUSED:
+            _unlink_if_unchanged(path, entry)
+
+
 @contextlib.contextmanager
 def _bound_socket(path: Path):
-    with socket.socket(socket.AF_UNIX) as sock:
+    with (
+        path.with_name(path.name + ".lock").open("a") as lock,
+        socket.socket(socket.AF_UNIX) as sock,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _remove_stale_socket(path)
         sock.bind(str(path))
-        inode = path.stat().st_ino
+        entry = path.lstat()
         try:
             path.chmod(0o660)
             yield sock
         finally:
-            with contextlib.suppress(FileNotFoundError):
-                if path.stat().st_ino == inode:
-                    path.unlink()
+            _unlink_if_unchanged(path, entry)
 
 
 async def _main(path: Path | None) -> None:
