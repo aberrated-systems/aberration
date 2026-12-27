@@ -129,6 +129,16 @@ it("takes the graph's digest as the recording that was made for it names it", as
 describe("the replay recording", () => {
   const recording = parseRecording(recordingText);
 
+  it("navigates terminal firing ticks once while keeping wired ports inspectable", () => {
+    const event = { reason: "spike", strength: 8 };
+    const sample = { ...recording, ticks: [
+      { time: 1, ports: { "rule.out": event, "gate.out": null } },
+      { time: 2, ports: { "rule.out": event, "gate.out": [null, event, event] } },
+    ] };
+    expect(anyFirings(sample, [{ from: "rule.out", to: "gate.in" }])).toEqual([1]);
+    expect(firings(sample, "rule.out")).toEqual([0, 1]);
+  });
+
   it("has a value or null for every output port and input of its graph, at every tick", () => {
     const keys = [...oven.inputs.map(input => input.id), ...oven.nodes.flatMap(node =>
       library.get(node.component)!.card.outputs.map(port => `${node.id}.${port.name}`))].sort();
@@ -138,7 +148,7 @@ describe("the replay recording", () => {
 
   it("finds where each port fired, and words values short and in full", () => {
     expect(firings(recording, "spike.fired").slice(0, 3)).toEqual([555, 632, 700]);
-    expect(anyFirings(recording)[0]).toBe(555);
+    expect(anyFirings(recording, oven.wires)[0]).toBe(555);
     const spike = recording.ticks[555]!.ports["spike.fired"];
     expect(shortValue(spike)).toBe("– · fired · –");
     expect(fullValue(spike)[1]).toMatch(/^Feature 2: fired, x = 183.857 is 4.96 standard deviations/);

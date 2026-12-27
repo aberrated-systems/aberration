@@ -96,8 +96,8 @@ export function GraphComposer() {
   const [startPrefill, setStartPrefill] = useState<StartPrefill>();
   const [error, setError] = useState("");
   const [canvasKey, setCanvasKey] = useState(0);
-  const [recording, setRecording] = useState<Recording>();
-  const [tick, setTick] = useState(0);
+  const [recording, setRecording] = useState<Recording & { events?: number[] }>();
+  const [chosenTick, setTick] = useState<number>();
   const [digest, setDigest] = useState<string>();
   const [caption, setCaption] = useState<string>();
   const [running, setRunning] = useState(false);
@@ -129,20 +129,33 @@ export function GraphComposer() {
     });
   }, []);
 
+  const header = recording?.header;
   useEffect(() => {
+    if (!header) return;
     let current = true;
-    void graphDigest(graph).then(value => { if (current) setDigest(value); });
+    void graphDigest(graph).then(value => {
+      if (!current) return;
+      setDigest(value);
+      if (header.graph !== value) return;
+      setRecording(open => open?.header === header && !open.events
+        ? { ...open, events: anyFirings(open, graph.wires) } : open);
+    });
     return () => { current = false; };
-  }, [graph]);
-  const events = useMemo(() => recording ? anyFirings(recording) : [], [recording]);
+  }, [graph, header]);
+  const tick = useMemo(
+    () => chosenTick ?? recording?.events?.[0] ?? (recording && peakAttributedTick(recording)) ?? 0,
+    [chosenTick, recording],
+  );
   const currentTick = recording?.ticks[Math.min(tick, Math.max(recording.ticks.length - 1, 0))];
   const values = currentTick?.ports;
-  const showRecording = useCallback((next: Recording, made?: string) => {
-    setRecording(next);
+  const showRecording = (next: Recording, source?: Graph, made?: string) => {
+    const events = source && anyFirings(next, source.wires);
+    setRecording({ ...next, events });
+    setDigest(undefined);
     setCaption(made);
     setError("");
-    setTick(anyFirings(next)[0] ?? peakAttributedTick(next) ?? 0);
-  }, []);
+    setTick(undefined);
+  };
   const notice = recording && digest && recording.header.graph !== digest
     ? "This recording was made for another version of this graph. Ports it does not know show no value." : undefined;
   const issues = useMemo(() => graphIssues(graph, library), [graph, library]);
@@ -160,10 +173,11 @@ export function GraphComposer() {
   }, []);
   useEffect(() => stopReplay, [stopReplay]);
   /** Shows a recorded replay and keeps its readings, so the graph can be replayed on them after an edit. */
-  const openRecording = (next: Recording, inputs: Graph["inputs"]) => {
-    const ticks = readingsOf(next, { ...graph, inputs, nodes: [], wires: [] });
-    readings.current = ticks && !next.failure ? { inputs, ticks } : undefined;
-    showRecording(next);
+  const openRecording = (next: Recording, source?: Graph) => {
+    const target = source ?? graph;
+    const ticks = readingsOf(next, target);
+    readings.current = ticks && !next.failure ? { inputs: target.inputs, ticks } : undefined;
+    showRecording(next, source);
   };
   const open = useCallback((next: Graph, customPositions?: Positions, loadedId?: string) => {
     stopReplay();
@@ -344,7 +358,7 @@ export function GraphComposer() {
         }
         const parsed = parseRecording(replayed.recording);
         showRecording(
-          parsed,
+          parsed, graph,
           `Replayed on the server in ${Math.round(replayed.seconds * 1000)} ms (${replayed.ticks} ticks).`,
         );
         return;
@@ -373,7 +387,7 @@ export function GraphComposer() {
       });
       if (opened.current !== request) return;
       if ("error" in result) throw new Error(result.error);
-      showRecording(result.recording, `Replayed in this browser in ${Math.round(result.ms)} ms, on the recorded readings.`);
+      showRecording(result.recording, graph, `Replayed in this browser in ${Math.round(result.ms)} ms, on the recorded readings.`);
     } catch (reason) {
       if (opened.current === request) setError(getErrorMessage(reason));
     } finally {
@@ -438,7 +452,7 @@ export function GraphComposer() {
           open(EXAMPLE);
           const request = opened.current;
           void loadExample()
-            .then(example => { if (opened.current === request) openRecording(example, EXAMPLE.inputs); })
+            .then(example => { if (opened.current === request) openRecording(example, EXAMPLE); })
             .catch(reason => setError(getErrorMessage(reason)));
         }}>Replay example</button>
         <button type="button" disabled={running || issues.length > 0}
@@ -456,7 +470,10 @@ export function GraphComposer() {
             event.target.value = "";
             if (!chosen) return;
             stopReplay();
-            void chosen.text().then(text => openRecording(parseRecording(text), graph.inputs)).catch(reason => setError(getErrorMessage(reason)));
+            const request = opened.current;
+            void chosen.text()
+              .then(text => { if (opened.current === request) openRecording(parseRecording(text)); })
+              .catch(reason => { if (opened.current === request) setError(getErrorMessage(reason)); });
           }} />
         <input ref={file} type="file" accept=".json,application/json" hidden aria-label="Graph file"
           onChange={event => {
@@ -477,7 +494,7 @@ export function GraphComposer() {
         : "This graph is complete: every input has a wire and every setting is in range."}
       {issues.some(issue => !issue.node) && ` ${issues.filter(issue => !issue.node).map(issue => issue.message).join(" ")}`}
     </p>
-    {recording && <ReplayScrubber key={`${recording.header.graph}:${recording.header.from}:${canvasKey}`} recording={recording} tick={tick} events={events} onTick={setTick} notice={notice} caption={caption} attributions={scrubberAttributions} />}
+    {recording && <ReplayScrubber key={`${recording.header.graph}:${recording.header.from}:${canvasKey}`} recording={recording} tick={tick} events={recording.events} onTick={setTick} notice={notice} caption={caption} attributions={scrubberAttributions} />}
     <div className={`cp-workspace${hasPanel ? " has-panel" : ""}`}>
       <ComponentLibrary entries={entries} open={preview} onOpen={component => { setPreview(component); setSelected(undefined); setStartingMonitor(false); }} />
       <ComposerCanvas key={canvasKey} graph={graph} library={library} issues={issues} positions={positions} selected={selected} values={values}

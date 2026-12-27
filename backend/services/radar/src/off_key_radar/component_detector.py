@@ -15,6 +15,7 @@ from statistics import median
 from typing import Any, TypeVar
 
 from off_key_core.components import graph_uses_remote_models, handle_host_call
+from off_key_core.components.events import terminal_events, wired_sources
 from off_key_core.config.components import get_component_settings
 from off_key_core.schemas.radar_launch import ComponentGraphExecutionConfig
 from off_key_core.utils.forecast_client import (
@@ -52,17 +53,6 @@ class _AsyncLoopThread:
         self._thread.join(timeout=5.0)
         if not self._loop.is_closed():
             self._loop.close()
-
-
-def _wired_sources(graph: dict[str, Any]) -> frozenset[str]:
-    wires = graph.get("wires")
-    if not isinstance(wires, list):
-        return frozenset()
-    return frozenset(
-        wire["from"]
-        for wire in wires
-        if isinstance(wire, dict) and isinstance(wire.get("from"), str)
-    )
 
 
 def _node_input_sources(
@@ -250,47 +240,6 @@ def _extract_attributions(
     return out
 
 
-def _is_event(value: Any) -> bool:
-    return (
-        isinstance(value, dict)
-        and isinstance(value.get("reason"), str)
-        and isinstance(value.get("strength"), int | float)
-        and not isinstance(value.get("strength"), bool)
-    )
-
-
-def _event_record(port: str, lane: int, value: dict[str, Any]) -> dict[str, Any]:
-    record: dict[str, Any] = {
-        "port": port,
-        "lane": lane,
-        "reason": value["reason"],
-        "strength": float(value["strength"]),
-    }
-    evidence_from = value.get("evidence_from")
-    evidence_to = value.get("evidence_to")
-    if isinstance(evidence_from, int) and not isinstance(evidence_from, bool):
-        record["evidence_from"] = evidence_from
-    if isinstance(evidence_to, int) and not isinstance(evidence_to, bool):
-        record["evidence_to"] = evidence_to
-    return record
-
-
-def _extract_events(
-    ports: dict[str, Any], *, wired_sources: frozenset[str] = frozenset()
-) -> list[dict[str, Any]]:
-    fired: list[dict[str, Any]] = []
-    for port, value in ports.items():
-        if "." not in port or value is None or port in wired_sources:
-            continue
-        if _is_event(value):
-            fired.append(_event_record(port, 0, value))
-        elif isinstance(value, list):
-            for lane, item in enumerate(value):
-                if _is_event(item):
-                    fired.append(_event_record(port, lane, item))
-    return fired
-
-
 def _extract_score(
     ports: dict[str, Any],
     events: list[dict[str, Any]],
@@ -364,7 +313,7 @@ class ComponentGraphDetectionService:
             )
         self.config = config
         self._graph_config = config.component_graph
-        self._wired_sources = _wired_sources(self._graph_config.graph)
+        self._wired_sources = wired_sources(self._graph_config.graph)
         self._node_inputs = _node_input_sources(
             self._graph_config.graph, self._graph_config.input_lanes
         )
@@ -487,7 +436,7 @@ class ComponentGraphDetectionService:
         ports = response.get("ports")
         if not isinstance(ports, dict):
             ports = {}
-        events = _extract_events(ports, wired_sources=self._wired_sources)
+        events = terminal_events(ports, wired_sources=self._wired_sources)
         forecasts = _extract_forecasts(
             response.get("forecasts"),
             self._node_inputs,
