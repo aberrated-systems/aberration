@@ -14,6 +14,10 @@ from off_key_domain.errors import InfrastructureError
 from off_key_domain.services.orchestration import (
     collection_monitors as collection,
 )
+from off_key_domain.services.orchestration.monitor_intent import (
+    mark_deleting,
+    request_stops,
+)
 from off_key_domain.services.orchestration.radar_status import (
     derive_operational_status,
 )
@@ -56,6 +60,7 @@ def stops(monkeypatch, tmp_path):
                 yield MagicMock(
                     execute=AsyncMock(side_effect=session.execute),
                     get=AsyncMock(side_effect=session.get),
+                    flush=AsyncMock(side_effect=session.flush),
                 )
 
     monkeypatch.setattr(collection, "get_async_session_local", AsyncTransaction)
@@ -84,13 +89,13 @@ async def test_partial_pause_survives_rollback_and_reconciliation_finishes(stops
             session.get(MonitoringService, "1"),
         )
         assert not stopped.active and stopped.stop_requested_at is None
-        assert (
-            RadarOperationalStatus.model_validate(
-                derive_operational_status(stopped)
-            ).stage
-            == "stopped"
-        )
+        projected = derive_operational_status(stopped)
+        status = RadarOperationalStatus.model_validate(projected)
+        assert status.stage == "stopped"
+        assert status.detail == "Collection changed. Restart with fresh calibration."
+        assert projected["updated_at"] == stopped.operational_status["updated_at"]
         assert pending.active and pending.stop_requested_at is not None
+        assert pending.stop_reason == "collection_changed"
 
     reconciler = object.__new__(RadarStatusReconciliationService)
     reconciler._remove_workload_if_present = AsyncMock(return_value=False)
@@ -116,6 +121,51 @@ async def test_partial_pause_survives_rollback_and_reconciliation_finishes(stops
     with sessions() as session:
         pending = session.get(MonitoringService, "1")
         assert not pending.active and pending.stop_requested_at is None
+        assert pending.stop_reason is None
+        assert (
+            derive_operational_status(pending, "not_found")["detail"] == status.detail
+        )
+
+
+def test_delete_supersedes_a_pending_stop(stops):
+    sessions, _ = stops
+    with sessions.begin() as session:
+        session.execute(request_stops(["0"], "collection_changed"))
+        monitor = session.get(MonitoringService, "0")
+        mark_deleting(monitor)
+        assert monitor.desired_state == "deleted"
+        assert monitor.active and monitor.stop_reason is None
+
+
+@pytest.mark.asyncio
+async def test_catalogue_pause_preserves_a_pending_worker_stop(stops):
+    sessions, workloads = stops
+    reconciler = RadarStatusReconciliationService(workloads=workloads)
+    with sessions.begin() as session:
+        monitor = session.get(MonitoringService, "0")
+        await reconciler._fail_abandoned(
+            AsyncMock(scalar=AsyncMock(return_value=None)), monitor, "failed"
+        )
+        version = monitor.lifecycle_version
+        assert monitor.active and monitor.stop_requested_at is not None
+
+    # A worker can still publish its final status after a stop request.
+    with sessions.begin() as session:
+        monitor = session.get(MonitoringService, "0")
+        monitor.operational_status = {"stage": "stopped"}
+        monitor.operational_stage = "stopped"
+
+    await collection.CollectionMonitorService(
+        AsyncMock(expire_all=MagicMock())
+    ).pause_monitors([{"id": "0"}])
+    with sessions() as session:
+        monitor = session.get(MonitoringService, "0")
+        assert not monitor.active
+        assert monitor.lifecycle_version == version + 1
+        for probe in (None, "not_found", "failed"):
+            assert (
+                "worker stopped" in derive_operational_status(monitor, probe)["detail"]
+            )
 
 
 @pytest.mark.asyncio

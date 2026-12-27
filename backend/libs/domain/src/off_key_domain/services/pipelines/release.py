@@ -43,17 +43,16 @@ async def prepare_release_monitors(session, operation, workloads):
         await session.commit()
 
 
-async def relaunch_release_monitor(session, service_id: str, config) -> None:
-    """Point a monitor whose worker stopped at its release launch.
+async def relaunch_release_monitor(
+    session, service: MonitoringService, config: RadarStartConfig
+) -> None:
+    """Point the locked monitor whose worker stopped at its release launch.
 
     The monitor keeps its id, run and checkpoint, so its worker resumes what it
     learned unless its configuration or model runtime changed. The caller commits
     this together with the release's record that the monitor stopped.
     """
-    service = await session.get(
-        MonitoringService, service_id, with_for_update=True, populate_existing=True
-    )
-    if service is None or service.desired_state != "running":
+    if service.desired_state != "running":
         raise ValueError("A restarting monitor no longer requests to run")
     version = next_lifecycle_version(service)
     launch = build_monitor_launch(

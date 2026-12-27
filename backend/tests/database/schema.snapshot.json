@@ -1,5 +1,5 @@
 {
- "migration": "002_drop_retired_pipeline_and_dojo_tables.sql",
+ "migration": "003_monitor_stop_reason.sql",
  "tables": {
   "agent_owners": [
    "PrimaryKeyConstraint(agent_id)",
@@ -459,6 +459,7 @@
   ],
   "services": [
    "CheckConstraint(ck_services_desired_state)",
+   "CheckConstraint(ck_services_stop_reason)",
    "PrimaryKeyConstraint(id)",
    "UniqueConstraint(service_name)",
    "UniqueConstraint(workload_id)",
@@ -473,6 +474,7 @@
    "operational_status JSONB NOT NULL",
    "operational_updated_at TIMESTAMP WITH TIME ZONE",
    "service_name TEXT NOT NULL",
+   "stop_reason TEXT",
    "stop_requested_at TIMESTAMP WITH TIME ZONE",
    "topics JSON NOT NULL",
    "workload_id TEXT"

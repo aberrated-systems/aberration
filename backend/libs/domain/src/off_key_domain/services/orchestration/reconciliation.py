@@ -10,9 +10,9 @@ from off_key_core.db.base import get_async_session_local
 from off_key_core.db.collection import lock_collection_configuration
 from off_key_core.db.maintenance import is_deployment_in_progress
 from off_key_core.db.models import MonitoringService, PipelineRun, PipelineRunEvent
-from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
+from off_key_core.db.pipeline_locks import lock_execution_records
 from off_key_core.db.run_events import RUN_EVENT_LIMIT, run_event
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from .monitor_intent import (
     complete_stop,
     next_lifecycle_version,
     purge_service_rows,
-    request_stop_values,
+    request_stops,
 )
 from .radar_lifecycle import RadarLifecycleController
 from .radar_status import (
@@ -126,15 +126,7 @@ class RadarStatusReconciliationService:
             failed_ids = select(PipelineRun.service_id).where(
                 PipelineRun.status == "failed"
             )
-            await session.execute(
-                update(MonitoringService)
-                .where(
-                    MonitoringService.id.in_(failed_ids),
-                    MonitoringService.desired_state == "running",
-                    MonitoringService.stop_requested_at.is_(None),
-                )
-                .values(**request_stop_values())
-            )
+            await session.execute(request_stops(failed_ids, "run_failed"))
             await session.commit()
             lifecycle = RadarLifecycleController(session, self.workloads)
             await lifecycle.remove_orphans()
@@ -335,36 +327,41 @@ class RadarStatusReconciliationService:
     ) -> None:
         """End the run as failed and request the stop that releases its claim."""
         now = datetime.now(UTC)
-        error = (
-            f"The worker stopped and is not being restarted (workload: {observation}). "
-            "Start the monitor again once the cause is fixed."
-        )
-        apply_terminal_operational_status(service, observation)
         run = await session.scalar(
             select(PipelineRun).where(PipelineRun.service_id == service.id)
         )
-        if run is not None and run.ended_at is None and run.status != "failed":
-            run.status = "failed"
-            run.error = error
-            run.ended_at = now
-            run.final_status = run.final_status or service.operational_status
-            session.add(
-                run_event(
-                    run.id,
-                    "run_failed",
-                    stage="failed",
-                    occurred_at=now,
-                    detail={"error": error, "workload_status": observation},
+        if run is not None and run.status == "failed":
+            service.stop_reason = "run_failed"
+        else:
+            error = (
+                "The worker stopped and is not being restarted "
+                f"(workload: {observation}). "
+                "Start the monitor again once the cause is fixed."
+            )
+            apply_terminal_operational_status(service, observation)
+            if run is not None and run.ended_at is None:
+                run.status = "failed"
+                run.error = error
+                run.ended_at = now
+                run.final_status = run.final_status or service.operational_status
+                session.add(
+                    run_event(
+                        run.id,
+                        "run_failed",
+                        stage="failed",
+                        occurred_at=now,
+                        detail={"error": error, "workload_status": observation},
+                    )
                 )
+            service.stop_reason = "worker_exited"
+            logger.warning(
+                "event=tactic.radar_worker_abandoned service_id=%s workload_status=%s",
+                service.id,
+                observation,
             )
         service.desired_state = "stopped"
         service.stop_requested_at = now
         service.lifecycle_version = next_lifecycle_version(service)
-        logger.warning(
-            "event=tactic.radar_worker_abandoned service_id=%s workload_status=%s",
-            service.id,
-            observation,
-        )
 
     async def _apply_stopped(
         self, session: AsyncSession, service: MonitoringService
@@ -372,8 +369,7 @@ class RadarStatusReconciliationService:
         if service.desired_state == "deleted":
             await purge_service_rows(session, [service.id])
         elif service.stop_requested_at is not None or service.active:
-            complete_stop(service)
-            await complete_stopped_runs(session, [service.id])
+            await complete_stop(session, service)
         elif self._is_purge_due(service):
             await purge_service_rows(session, [service.id])
 

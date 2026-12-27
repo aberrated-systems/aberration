@@ -14,23 +14,26 @@ LOCK_SERVICE_ROW = text(
     "SELECT id FROM services WHERE id = :service_id FOR NO KEY UPDATE"
 )
 
-# The failure status also stays with the run, after its service row is purged.
+# A service has at most one run. A graph launch need not carry its run ID.
 FAIL_PIPELINE_RUN = text(
     "UPDATE monitoring_pipeline_runs SET status = 'failed', "
     "error = :error, ended_at = now(), final_status = CAST(:status AS jsonb) "
-    "WHERE id = :run_id AND service_id = :service_id"
+    "WHERE service_id = :service_id "
+    "AND (CAST(:run_id AS text) IS NULL OR id = :run_id) "
+    "AND ended_at IS NULL AND status IN ('reserved', 'starting', 'running') "
+    "RETURNING id"
 )
 
+RUNNING_INTENT = "(desired_state = 'running' AND stop_requested_at IS NULL)"
+
+# A component graph may have no run row. Record its failure and stop together.
 FAIL_SERVICE_STATUS = text(
     "UPDATE services SET operational_stage = 'failed', "
-    "operational_status = CAST(:status AS jsonb), "
-    "operational_updated_at = now() "
-    "WHERE id = :service_id"
+    "operational_status = CAST(:status AS jsonb), operational_updated_at = now(), "
+    "desired_state = 'stopped', stop_requested_at = now(), stop_reason = 'run_failed', "
+    "lifecycle_version = lifecycle_version + 1 "
+    f"WHERE id = :service_id AND {RUNNING_INTENT}"
 )
-
-# A stop or delete request fences live status: a stopping worker may still
-# report that it stopped or failed, but no longer that it is running.
-RUNNING_INTENT = "(desired_state = 'running' AND stop_requested_at IS NULL)"
 
 STOP_REQUESTED = text(
     f"SELECT NOT {RUNNING_INTENT} FROM services WHERE id = :service_id"
@@ -51,7 +54,8 @@ HEARTBEAT_UPDATE = text(
             ELSE '{}'::jsonb END,
         operational_updated_at = :updated_at
     WHERE id = :service_id
-        AND (:stage IN ('failed', 'stopped') OR """
+        AND ((:stage IN ('failed', 'stopped') AND stop_requested_at IS NOT NULL
+            AND stop_reason IS DISTINCT FROM 'run_failed') OR """
     + RUNNING_INTENT
     + """)
         AND (NOT :managed OR EXISTS (

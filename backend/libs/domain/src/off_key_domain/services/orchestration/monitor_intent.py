@@ -7,12 +7,19 @@ spell each transition once.
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from off_key_core.db.models import MonitoringService
+from off_key_core.db.models import MonitoringService, MonitorStopReason
 from off_key_core.db.pipeline_locks import complete_stopped_runs
 from off_key_core.schemas.radar import RadarOperationalStatus
-from sqlalchemy import CursorResult, and_, delete
+from sqlalchemy import CursorResult, Select, Update, and_, delete, update
 
-COLLECTION_CHANGED_DETAIL = "Collection changed. Restart with fresh calibration."
+STOP_DETAILS: dict[MonitorStopReason, str] = {
+    "collection_changed": "Collection changed. Restart with fresh calibration.",
+    "run_failed": "The pipeline run failed. Fix the cause and start the monitor again.",
+    "worker_exited": (
+        "The worker stopped and did not restart. "
+        "Check the monitor before starting it again."
+    ),
+}
 
 
 def meant_to_run():
@@ -23,13 +30,20 @@ def meant_to_run():
     )
 
 
-def request_stop_values() -> dict:
-    """Column values for a bulk UPDATE that records stop intent."""
-    return {
-        "desired_state": "stopped",
-        "stop_requested_at": datetime.now(UTC),
-        "lifecycle_version": MonitoringService.lifecycle_version + 1,
-    }
+def request_stops(
+    service_ids: list[str] | Select[str], reason: MonitorStopReason
+) -> Update:
+    """Request stops only once, preserving any pending reason and generation."""
+    return (
+        update(MonitoringService)
+        .where(MonitoringService.id.in_(service_ids), meant_to_run())
+        .values(
+            desired_state="stopped",
+            stop_requested_at=datetime.now(UTC),
+            stop_reason=reason,
+            lifecycle_version=MonitoringService.lifecycle_version + 1,
+        )
+    )
 
 
 def next_lifecycle_version(service: MonitoringService) -> int:
@@ -41,6 +55,7 @@ def mark_deleting(service: MonitoringService) -> None:
     service.desired_state = "deleted"
     service.lifecycle_version = next_lifecycle_version(service)
     service.stop_requested_at = datetime.now(UTC)
+    service.stop_reason = None
 
 
 async def retire_workload(
@@ -69,12 +84,23 @@ async def purge_service_rows(session, service_ids: list[str]) -> int:
     return int(result.rowcount or 0)
 
 
-def complete_stop(
-    service: MonitoringService, detail: str = COLLECTION_CHANGED_DETAIL
+async def complete_stop(
+    session, service: MonitoringService, detail: str | None = None
 ) -> None:
-    """Complete a durable stop request after workload removal succeeds."""
+    """Publish the confirmed stop and end any open run under the execution locks."""
+    if detail is None:
+        detail = (
+            STOP_DETAILS[service.stop_reason]
+            if service.stop_reason
+            else "Monitor stopped."
+        )
+    failure = service.operational_status if service.stop_reason == "run_failed" else {}
     status = RadarOperationalStatus(
-        stage="stopped", detail=detail, updated_at=datetime.now(UTC)
+        stage="stopped",
+        detail=detail,
+        error=failure.get("error"),
+        pipeline_state=failure.get("pipeline_state"),
+        updated_at=datetime.now(UTC),
     )
     service.desired_state = "stopped"
     service.lifecycle_version = next_lifecycle_version(service)
@@ -82,3 +108,6 @@ def complete_stop(
     service.operational_updated_at = status.updated_at
     service.operational_status = status.model_dump(mode="json", exclude_none=True)
     service.stop_requested_at = None
+    service.stop_reason = None
+    await session.flush()
+    await complete_stopped_runs(session, [service.id])

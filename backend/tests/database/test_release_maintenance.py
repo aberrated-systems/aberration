@@ -32,8 +32,12 @@ from off_key_core.db.models import (
 )
 from off_key_core.schemas.radar import RadarStartConfig
 from off_key_domain.services.accounts.members import MemberService
+from off_key_domain.services.orchestration.monitor_intent import request_stops
 from off_key_domain.services.orchestration.radar import (
     RadarOrchestrationService,
+)
+from off_key_domain.services.orchestration.radar_status import (
+    derive_operational_status,
 )
 from off_key_domain.services.pipelines import release
 from sqlalchemy import inspect, text
@@ -164,6 +168,70 @@ def test_failed_migration_rolls_back_ddl_and_ledger_and_lock_blocks_competitors(
 
 
 @pytest.mark.asyncio
+async def test_release_completes_an_inflight_stop_across_the_upgrade(
+    disposable_database,
+):
+    migration = "003_monitor_stop_reason.sql"
+    all_migrations = migration_files()
+    previous = {name: sql for name, sql in all_migrations.items() if name < migration}
+    target = {name: sql for name, sql in all_migrations.items() if name <= migration}
+    with disposable_database.begin() as connection:
+        apply_migrations(connection, previous)
+        connection.execute(
+            text("ALTER TABLE services DROP COLUMN IF EXISTS stop_reason")
+        )
+        connection.execute(
+            text("""
+            INSERT INTO services
+              (id, service_name, topics, operational_stage, operational_status,
+               desired_state, stop_requested_at)
+            VALUES ('stopping', 'stopping', '[]', 'operational', '{}', 'stopped', now())
+        """)
+        )
+    engine = create_async_engine(
+        disposable_database.url.set(drivername="postgresql+asyncpg")
+    )
+    try:
+        async with AsyncSession(
+            engine, expire_on_commit=False, autoflush=False
+        ) as session:
+            config = form_launch(service_name="stopping")
+            session.add_all(stored_revision(config))
+            await session.flush()
+            session.add(stored_run(config, "stopping"))
+            await session.commit()
+            assert await deployment.reserve(session, "a" * 40) == {"phase": "quiescing"}
+            operation = await session.get(DeploymentMaintenance, 1)
+            assert operation.monitors[0]["active"] is False
+        with disposable_database.begin() as connection:
+            assert apply_migrations(connection, target)["applied"] == [migration]
+        async with AsyncSession(
+            engine, expire_on_commit=False, autoflush=False
+        ) as session:
+            workloads = SimpleNamespace(remove_intent=AsyncMock(return_value=False))
+            orchestration = RadarOrchestrationService(session, workloads=workloads)
+            assert await deployment.begin(session, orchestration, "a" * 40) == {
+                "phase": "stopped",
+                "monitors": 1,
+            }
+            assert await deployment.resume(session, orchestration, "a" * 40) == {
+                "phase": "restarted",
+                "restarted": 0,
+            }
+            await deployment.finish(session, "a" * 40)
+        async with AsyncSession(engine) as session:
+            service = await session.get(MonitoringService, "stopping")
+            assert service is not None and not service.active
+            assert service.lifecycle_version == 2
+            status = derive_operational_status(service, "no_workload_id")
+            assert status["detail"] == "Monitor stopped."
+            run = await session.get(PipelineRun, "run-stopping")
+            assert run.status == "stopped" and run.final_status == status
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_ingress_ownership_does_not_block_account_management_or_migrations(
     disposable_database,
 ):
@@ -262,6 +330,7 @@ async def test_a_release_restarts_the_same_monitors_and_resumes_once(
                         service_name="stopping",
                         topics=config.topics,
                         launch_config=config2.model_dump(mode="json"),
+                        desired_state="deleted",
                         stop_requested_at=datetime.now(UTC),
                     ),
                 ]
@@ -374,6 +443,53 @@ async def test_fresh_release_reservation_precedes_schema_bootstrap(disposable_da
 
 
 @pytest.mark.asyncio
+async def test_release_cancels_a_planned_restart_when_the_worker_fails(
+    disposable_database,
+):
+    with disposable_database.begin() as connection:
+        apply_migrations(connection)
+    engine = create_async_engine(
+        disposable_database.url.set(drivername="postgresql+asyncpg")
+    )
+    revision = "a" * 40
+    config = form_launch(service_name="trapped")
+    workloads = SimpleNamespace(remove_intent=AsyncMock(return_value=True))
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            monitor = MonitoringService(
+                id="trapped",
+                service_name=config.service_name,
+                topics=config.topics,
+                workload_id="worker",
+                launch_config=config.model_dump(mode="json"),
+            )
+            session.add(monitor)
+            await session.commit()
+            await deployment.reserve(session, revision)
+            operation = await deployment.prepare_operation(session, workloads, revision)
+            assert operation.monitors[0]["config"] is not None
+            async with AsyncSession(engine) as worker:
+                await worker.execute(request_stops([monitor.id], "run_failed"))
+                await worker.commit()
+            orchestration = RadarOrchestrationService(session, workloads=workloads)
+            await deployment.begin(session, orchestration, revision)
+            assert operation.monitors[0]["stopped"]
+            assert operation.monitors[0]["config"] is None
+            assert not monitor.active and monitor.lifecycle_version == 3
+            assert "run failed" in monitor.operational_status["detail"]
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            orchestration = RadarOrchestrationService(session, workloads=workloads)
+            await deployment.begin(session, orchestration, revision)
+            assert (await deployment.resume(session, orchestration, revision))[
+                "restarted"
+            ] == 0
+            await deployment.finish(session, revision)
+            workloads.remove_intent.assert_awaited_once_with("trapped", "worker")
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_release_keeps_a_pending_monitor_until_its_unknown_worker_is_removed(
     disposable_database, monkeypatch
 ):
@@ -408,7 +524,9 @@ async def test_release_keeps_a_pending_monitor_until_its_unknown_worker_is_remov
             with pytest.raises(RuntimeError, match="has not stopped"):
                 await deployment.begin(session, orchestration, "a" * 40)
             await session.rollback()
-            retained = await session.get(MonitoringService, "pending-id")
+            retained = await session.get(
+                MonitoringService, "pending-id", with_for_update=True
+            )
             assert retained.desired_state == "running"
             assert retained.lifecycle_version == 1
             assert retained.config_fingerprint == "known-configuration"
@@ -419,7 +537,7 @@ async def test_release_keeps_a_pending_monitor_until_its_unknown_worker_is_remov
             # interrupted before it, the release still sees the old launch.
             await release.relaunch_release_monitor(
                 session,
-                "pending-id",
+                retained,
                 RadarStartConfig.model_validate(operation.monitors[0]["config"]),
             )
             await session.rollback()
@@ -521,6 +639,11 @@ async def test_abort_reopens_writes_and_stops_monitors_it_did_not_restart(
             stopped = await session.get(MonitoringService, "waiting")
             assert stopped.desired_state == "stopped"
             assert not stopped.active
+            for probe in (None, "no_workload_id"):
+                assert (
+                    derive_operational_status(stopped, probe)["detail"]
+                    == deployment.RELEASE_ABORTED_DETAIL
+                )
             run = await session.get(PipelineRun, "waiting-run")
             assert run.status == "stopped"
             assert (await session.get(PipelineRun, "kept-run")).ended_at is None
