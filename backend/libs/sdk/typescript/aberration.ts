@@ -621,7 +621,24 @@ export type GraphReplayLabels = {
   recall: number | null;
 };
 
+export type GraphReplayManifest = {
+  format: "aberration.experiment/1";
+  graph: Record<string, unknown>;
+  graph_digest: string | null;
+  host: string | null;
+  core_revision: string | null;
+  source: "inline" | "dataset" | "history";
+  dataset_id: string | null;
+  bindings: Record<string, Array<string>> | null;
+  input_digest: string;
+  labels_digest: string | null;
+  max_stale_ms: number | null;
+  fuel: number;
+  model_revisions: Record<string, string | null>;
+};
+
 export type GraphReplayView = {
+  manifest: GraphReplayManifest;
   ticks: number;
   passed: boolean;
   failure: ReplayFailure | null;

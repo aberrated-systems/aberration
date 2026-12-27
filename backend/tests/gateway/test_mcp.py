@@ -1022,7 +1022,37 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
     faulty = {**dataset, "id": "d2", "name": "Copy · 1 injected fault"}
     stores.datasets.import_history.return_value = dataset
     stores.datasets.inject_faults.return_value = faulty
+    graph = {
+        "format": "aberration.graph/1",
+        "title": "Spike detector",
+        "inputs": [
+            {"id": "x", "reading": {"source": "s", "entity": "e", "field": "f"}}
+        ],
+        "nodes": [
+            {
+                "id": "rule",
+                "component": "zscore-rule@0.1.0",
+                "digest": "sha256:" + "0" * 64,
+                "settings": {},
+            }
+        ],
+        "wires": [{"from": "x", "to": "rule.value"}],
+    }
     stores.components.replay_graph.return_value = {
+        "manifest": {
+            "graph": graph,
+            "graph_digest": "sha256:" + "1" * 64,
+            "host": "aberration-host/0.1.0",
+            "core_revision": "abc123",
+            "source": "dataset",
+            "dataset_id": "d2",
+            "bindings": {"x": ["s1"]},
+            "input_digest": "sha256:" + "2" * 64,
+            "labels_digest": "sha256:" + "3" * 64,
+            "max_stale_ms": 60000,
+            "fuel": 10000000,
+            "model_revisions": {},
+        },
         "ticks": 100,
         "passed": True,
         "failure": None,
@@ -1044,22 +1074,6 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
             "precision": 1.0,
             "recall": 1.0,
         },
-    }
-    graph = {
-        "format": "aberration.graph/1",
-        "title": "Spike detector",
-        "inputs": [
-            {"id": "x", "reading": {"source": "s", "entity": "e", "field": "f"}}
-        ],
-        "nodes": [
-            {
-                "id": "rule",
-                "component": "zscore-rule@0.1.0",
-                "digest": "sha256:" + "0" * 64,
-                "settings": {},
-            }
-        ],
-        "wires": [{"from": "x", "to": "rule.value"}],
     }
     async with connected(gateway) as client:
         result = said(
@@ -1083,6 +1097,8 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
         )
     assert result["passed"] is True
     assert result["dataset_id"] == "d2"
+    assert result["manifest"]["graph"] == graph
+    assert result["manifest"]["input_digest"] == "sha256:" + "2" * 64
     assert result["label_evaluation"]["recall"] == 1.0
     assert stores.datasets.import_history.await_count == 1
     assert stores.datasets.inject_faults.await_count == 1

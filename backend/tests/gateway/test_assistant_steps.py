@@ -187,3 +187,16 @@ def test_graph_part_merges_save_graph_and_replay_graph_and_formats_in_said():
         "[Graph shown: Oven guard (1 step, saved_graph_id g-oven, fired 3 times)]"
         in said(message)
     )
+
+
+def test_replay_manifest_stays_with_its_graph_and_is_not_reused_for_an_edit():
+    shown = Shown()
+    graph = {"title": "Oven", "nodes": [{"id": "a", "settings": {"limit": 5}}]}
+    manifest = {"graph": graph, "input_digest": "sha256:example"}
+    shown.saw("replay_graph", {"graph": graph}, {"ticks": 1, "manifest": manifest})
+    assert shown.graph_part["replay"]["manifest"] == {"input_digest": "sha256:example"}
+    changed = {"title": "Oven", "nodes": [{"id": "a", "settings": {"limit": 6}}]}
+    shown.saw("save_graph", {}, {"graph": changed, "id": "new"})
+    assert "replay" not in shown.graph_part
+    shown.saw("replay_graph", {"graph": graph}, {"ticks": 2})
+    assert "saved_graph_id" not in shown.graph_part
