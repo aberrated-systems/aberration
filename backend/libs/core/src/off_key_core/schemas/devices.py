@@ -370,6 +370,20 @@ class TrackerResult(BaseModel):
     tested_count: int
 
 
+_FORECASTS_DESCRIPTION = (
+    "What each forecaster step expected of the observation: "
+    "the step, the feature it scores, the expected value and, when the "
+    "boundary is in the step's own score units, the band around it. Optional "
+    "issued evidence contains the next real forecast trajectory, its issue "
+    "and origin times, model update indices and explicitly estimated target "
+    "times. Only the calibrated lead carries a calibrated interval."
+)
+_MUTED_DESCRIPTION = (
+    "The detection rule fired and a Mute alarms step kept the "
+    "alarm from being raised; alarm is then false."
+)
+
+
 class ChartEvidence(BaseModel):
     """What a reading chart draws for one observation of a monitor."""
 
@@ -390,21 +404,11 @@ class ChartEvidence(BaseModel):
     detector_results: list[DetectorResult] = Field(default_factory=list)
     detector_inputs: list[DetectorInputs] = Field(default_factory=list)
     forecasts: list[ForecastEvidence] = Field(
-        default_factory=list,
-        description="What each forecaster step expected of the observation: "
-        "the step, the feature it scores, the expected value and, when the "
-        "boundary is in the step's own score units, the band around it. Optional "
-        "issued evidence contains the next real forecast trajectory, its issue "
-        "and origin times, model update indices and explicitly estimated target "
-        "times. Only the calibrated lead carries a calibrated interval.",
+        default_factory=list, description=_FORECASTS_DESCRIPTION
     )
     threshold: float
     alarm: bool
-    muted: bool = Field(
-        default=False,
-        description="The detection rule fired and a Mute alarms step kept the "
-        "alarm from being raised; alarm is then false.",
-    )
+    muted: bool = Field(default=False, description=_MUTED_DESCRIPTION)
     created: datetime = Field(description="When it was stored; part of the cursor.")
 
 
@@ -434,18 +438,8 @@ class Evidence(BaseModel):
     detector_results: list[DetectorResult] = Field(default_factory=list)
     detector_inputs: list[DetectorInputs] = Field(default_factory=list)
     forecasts: list[ForecastEvidence] = Field(
-        default_factory=list,
-        description="What each forecaster step expected of the observation: "
-        "the step, the feature it scores, the expected value and, when the "
-        "boundary is in the step's own score units, the band around it. Optional "
-        "issued evidence contains the next real forecast trajectory, its issue "
-        "and origin times, model update indices and explicitly estimated target "
-        "times. Only the calibrated lead carries a calibrated interval.",
+        default_factory=list, description=_FORECASTS_DESCRIPTION
     )
     threshold: float
     alarm: bool
-    muted: bool = Field(
-        default=False,
-        description="The detection rule fired and a Mute alarms step kept the "
-        "alarm from being raised; alarm is then false.",
-    )
+    muted: bool = Field(default=False, description=_MUTED_DESCRIPTION)
