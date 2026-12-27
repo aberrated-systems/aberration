@@ -90,6 +90,7 @@ service_environment:
     TS_HOSTNAME: "{{ broker_route_tailscale_hostname | default(stack_name ~ '-broker-route') }}"
   core:
     <<: [*common, *core_login, *database, *auth, *email, *domain]
+    COMPONENT_SANDBOX_SOCKET: "{{ '/run/aberration-sandbox/worker.sock' if component_sandbox_enabled | bool else none }}"
     # Keep core below the database's slot limit even during a request burst.
     POSTGRES_ASYNC_POOL_SIZE: "12"
     POSTGRES_ASYNC_MAX_OVERFLOW: "0"

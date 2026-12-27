@@ -15,7 +15,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-- Runs `core` (`aberration-core --role all`) on port `8000`, handling schema bootstrap, the `/v1` HTTP and MCP API, component sandbox replays, monitor orchestration and direct MQTT/HTTP/push collection.
+- Runs `core` (`aberration-core --role all`) on port `8000`, handling schema bootstrap, the `/v1` HTTP and MCP API, monitor orchestration and direct MQTT/HTTP/push collection. [Server builds and replays](#component-builds-and-replays) are optional.
 - Runs `mqtt-radar` as a local RADAR worker pool supervising monitor child processes, alongside `timescaledb`, `frontend` (`:5173`), `mailpit` (`:8025`) and `source-broker` (`127.0.0.1:1884`).
 - For an isolated production-target preview on separate ports (`127.0.0.1:5174`), see [Local deployment](../development/local-deployment.md).
 
@@ -110,6 +110,55 @@ make deploy-prod REVISION=<full-tested-main-SHA>  # dispatch Deploy Production o
 ```
 
 See [GitHub setup](github-setup.md), [Production releases](production.md) and [Recovery](recovery.md).
+
+## Component builds and replays
+
+Core ships the Rust template, WIT contract and current release library. Server-side builds and replays require a sealed worker. Browser replay and live RADAR monitors work independently. Core returns `503` for execution when the worker is unavailable. A missing worker does not make the rest of Core unhealthy.
+
+Use an unprivileged Linux account with a dedicated group, a checkout matching Core, Python, uv, rustup, a C compiler, libc headers and util-linux. The kernel must allow unprivileged user, network, PID and mount namespaces, private mounts and chroot. Keep the checkout and toolchain in the worker's home. Keep the cache and socket outside the checkout and separate from each other. Give this account no database credentials or Docker access.
+
+### Prepare and start the worker
+
+From the repository root as the worker account, install the pinned toolchain and fetch the locked dependencies before going offline.
+
+```bash
+uv sync --project backend --package off-key-domain --no-dev --frozen
+rustup toolchain install --no-self-update
+bash dev/install-wasm-tools.sh "$HOME/.local/aberration-tools"
+cargo fetch --locked --manifest-path components/Cargo.toml
+cargo build --locked --offline --release --manifest-path components/Cargo.toml -p aberration-host
+
+export PATH="$HOME/.local/aberration-tools/bin:$PATH"
+export COMPONENTS_DIR="$PWD/components"
+export COMPONENT_HOST="$COMPONENTS_DIR/target/release/aberration-host"
+export COMPONENT_BUILD_DIR="$HOME/.cache/aberration-builds"
+export COMPONENT_SANDBOX_DIR="$HOME/.local/run/aberration-sandbox"
+install -d -m 0700 "$COMPONENT_BUILD_DIR"
+install -d -m 0750 "$COMPONENT_SANDBOX_DIR"
+backend/.venv/bin/python -m off_key_domain.services.components.sandbox_worker \
+  --listen "$COMPONENT_SANDBOX_DIR/worker.sock"
+```
+
+Supervise this foreground command. It probes the seal, compiles the template, then checks a known result in single-component and pinned graph replay before opening a group-only socket. If the seal fails, choose a host that supports the required namespaces. The worker accepts one job at a time. Core handles any model calls and retains the inference credentials. The worker has no TCP listener.
+
+### Connect Core
+
+From the Compose operator's shell, set `COMPONENT_SANDBOX_DIR` to the absolute directory above. Only Core receives the read-only directory mount. The directory mount allows the worker to replace its socket on restart.
+
+```bash
+export COMPONENT_SANDBOX_GID="$(stat -c %g "$COMPONENT_SANDBOX_DIR/worker.sock")"
+docker compose -f docker-compose.yml -f docker-compose.override.yml \
+  -f docker-compose.sandbox.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.override.yml \
+  -f docker-compose.sandbox.yml exec core /app/bin/python \
+  -m off_key_domain.services.components.sandbox_worker --check
+```
+
+For an appliance, use `-f compose.appliance.yml -f docker-compose.sandbox.yml` and omit `--build`. Use the same release for the worker and the appliance.
+
+For Swarm, set `component_sandbox_enabled: true` only after provisioning a worker on **each eligible backend node**. Use `/run/<stack_name>/component-sandbox` as its socket directory. Arrange for the supervisor to recreate it on boot. Swarm lacks Compose's `group_add`. Grant Core's numeric app UID directory traversal and read/write access to the socket through a default ACL on the directory. Limit access to the worker and Core. Run the same `--check` command inside the Core task after upgrades.
+
+To disable the capability, omit the Compose overlay or switch the inventory option off and redeploy Core. Stop the worker after disconnecting its clients.
 
 ## Switching modes on a local machine
 

@@ -252,7 +252,7 @@ Conversation `state` transitions through `waiting` (awaiting external agent repl
 
 ### Component library and saved graphs
 
-Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly components (`components/wit/component.wit`), compile and replay them inside `core`'s `unshare` + `chroot` sandbox (requiring `COMPONENTS_DIR`, `COMPONENT_BUILD_DIR` and `COMPONENT_HOST`), manage saved `aberration.graph/1` pipelines, and govern promotion to `shadow` and `live` monitors.
+Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly components (`components/wit/component.wit`), compile and replay them through the [optional sealed component worker](../operations/deployment-modes.md#component-builds-and-replays), manage saved `aberration.graph/1` pipelines, and govern promotion to `shadow` and `live` monitors.
 
 | Method | Path | Purpose | Key inputs |
 | --- | --- | --- | --- |

@@ -18,6 +18,7 @@ the card and every output are the component's own words.
 import asyncio
 import contextlib
 import fcntl
+import inspect
 import json
 import os
 import resource
@@ -258,6 +259,8 @@ async def _maybe_handle_host_call(
             ),
             "retryable": False,
         }
+    elif inspect.iscoroutinefunction(host_call_handler):
+        reply = await host_call_handler(parsed)
     else:
         reply = await asyncio.to_thread(host_call_handler, parsed)
     stdin.write((json.dumps(reply) + "\n").encode("utf-8"))
@@ -434,6 +437,7 @@ class Sandbox:
     def __init__(self, settings: ComponentSettings):
         self.settings = settings
         self._lock = asyncio.Lock()
+        self._probe_lock = asyncio.Lock()
         self._tools: Tools | None = None
 
     def wit(self) -> str | None:
@@ -527,8 +531,15 @@ class Sandbox:
 
     async def ready(self) -> None:
         """Raise SandboxUnavailable unless builds can run, sealed, here."""
-        if self._tools is not None:
-            return
+        async with self._probe_lock:
+            if self._tools is not None:
+                return
+            try:
+                await self._probe()
+            except OSError as exc:
+                raise SandboxUnavailable("Cannot start the component sandbox.") from exc
+
+    async def _probe(self) -> None:
         settings = self.settings
         missing = [
             name
@@ -554,13 +565,16 @@ class Sandbox:
             parents=True, exist_ok=True
         )
         self._tools = tools
-        probe = await self._sealed(["true"], settings.COMPONENT_BUILD_DIR, 10)
-        if probe.code != 0:
+        try:
+            probe = await self._sealed(["true"], settings.COMPONENT_BUILD_DIR, 10)
+            if probe.code != 0:
+                raise SandboxUnavailable(
+                    "This server cannot seal a build (user and mount namespaces are "
+                    "not allowed here), so it builds no components."
+                )
+        except BaseException:
             self._tools = None
-            raise SandboxUnavailable(
-                "This server cannot seal a build (user and mount namespaces are "
-                "not allowed here), so it builds no components."
-            )
+            raise
 
     async def build(self, source: str, version: str) -> Built:
         """Compile a draft; the log holds the compiler's messages."""
@@ -803,4 +817,9 @@ def _log(raw: bytes) -> str:
 
 @lru_cache(maxsize=1)
 def get_sandbox() -> Sandbox:
-    return Sandbox(get_component_settings())
+    settings = get_component_settings()
+    if settings.COMPONENT_SANDBOX_SOCKET is not None:
+        from .sandbox_socket import SocketSandbox
+
+        return SocketSandbox(settings)
+    return Sandbox(settings)
