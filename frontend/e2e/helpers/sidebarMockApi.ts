@@ -67,12 +67,14 @@ export async function installSidebarMockApi(page: Page, {
     localStorage.setItem("vite-ui-theme", preferredTheme);
   }, { preferredTheme: theme, signedIn: authenticated });
   const admin = role === "admin";
+  const recordingStatus = { revision: 3, runtime: { mode: "configured_only", message: "" } };
   await page.route("**/v1/**", async (route) => {
     const request: Request = route.request();
     const url = new URL(request.url());
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204 });
     const path = url.pathname.replace(/^\/api(?=\/v1\/)/u, "");
-    // Reporting reads its alarm list through a query body.
+    // Recording status and reporting both read through a query body.
+    if (request.method() === "POST" && path === "/v1/recording/status") return fulfillJson(route, recordingStatus);
     if (request.method() === "POST" && path === "/v1/alarms/query") return fulfillJson(route,
       { items: [], next: null, summary: { count: 0, devices: 0, latest: null }, readings: [], unknown_reading_ids: [] });
     if (request.method() === "POST" && path === "/v1/auth/refresh") {
@@ -91,9 +93,8 @@ export async function installSidebarMockApi(page: Page, {
     if (path === "/v1/catalogue") {
       if (catalogueError) return route.fulfill({ status: 503, json: { detail: "Catalogue service unavailable" } });
       return fulfillJson(route, {
-        revision: 3, can_edit: admin, storage_origin: catalogue ? "saved" : "empty",
+        ...recordingStatus, can_edit: admin, storage_origin: catalogue ? "saved" : "empty",
         document: catalogue ?? { ...sidebarCatalogue(0), brokers: [], devices: [], readings: [], groups: [] },
-        runtime: { mode: "configured_only", message: "" },
       });
     }
     if (path === "/v1/monitors/overview") return fulfillJson(route, { monitors: [], services: [] });
