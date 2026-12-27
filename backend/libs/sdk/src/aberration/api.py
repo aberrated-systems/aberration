@@ -963,7 +963,30 @@ class GraphReplayLabels(TypedDict):
     recall: float | None
 
 
+class GraphReplayManifest(TypedDict):
+    """The executed graph, input fingerprints and runtime observed during replay."""
+
+    format: Literal["aberration.experiment/1"]
+    graph: dict[str, Any]
+    # Canonical graph digest from the recording header, when available.
+    graph_digest: str | None
+    host: str | None
+    core_revision: str | None
+    source: Literal["inline", "dataset", "history"]
+    dataset_id: str | None
+    bindings: dict[str, list[str]] | None
+    # SHA-256 of the exact UTF-8 CSV given to the host.
+    input_digest: str
+    # Digest of visible label intervals only.
+    labels_digest: str | None
+    max_stale_ms: int | None
+    fuel: int
+    # Model IDs and revisions returned by successful inference calls.
+    model_revisions: dict[str, str | None]
+
+
 class GraphReplayView(TypedDict):
+    manifest: GraphReplayManifest
     ticks: int
     # Whether every tick ran without a failure.
     passed: bool
