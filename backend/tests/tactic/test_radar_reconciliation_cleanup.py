@@ -29,6 +29,7 @@ def _service(
     return SimpleNamespace(
         id=service_id,
         stop_requested_at=None,
+        stop_reason=None,
         workload_id=f"ctr-{service_id}",
         service_name=f"radar-{service_id}",
         active=active,

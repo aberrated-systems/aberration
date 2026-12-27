@@ -2,7 +2,7 @@
 
 from off_key_core.db.base import get_async_session_local
 from off_key_core.db.models import MonitoringService
-from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
+from off_key_core.db.pipeline_locks import lock_execution_records
 
 from ...errors import InfrastructureError
 from .monitor_intent import (
@@ -59,8 +59,7 @@ class CollectionMonitorService:
                         and monitor.stop_requested_at is not None
                         and monitor.desired_state == "stopped"
                     ):
-                        complete_stop(monitor)
-                        await complete_stopped_runs(session, [monitor_id])
+                        await complete_stop(session, monitor)
             except Exception as exc:
                 raise InfrastructureError(
                     "The catalog was not applied. Monitor stops are saved and will "

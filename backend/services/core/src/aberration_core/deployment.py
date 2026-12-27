@@ -13,9 +13,12 @@ from off_key_core.db.pipeline_claims import (
     monitor_claim_condition,
     require_no_pipeline_activation,
 )
-from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
+from off_key_core.db.pipeline_locks import lock_execution_records
 from off_key_core.schemas.radar import RadarStartConfig
-from off_key_domain.services.orchestration.monitor_intent import complete_stop
+from off_key_domain.services.orchestration.monitor_intent import (
+    complete_stop,
+    purge_service_rows,
+)
 from off_key_domain.services.orchestration.radar import RadarOrchestrationService
 from off_key_domain.services.orchestration.radar_lifecycle import (
     RadarLifecycleController,
@@ -149,8 +152,9 @@ async def begin(session, orchestration, revision: str) -> dict:
     snapshots = list(operation.monitors)
     for index, monitor in enumerate(snapshots):
         if not monitor["stopped"]:
-            await stop_release_monitor(session, orchestration, monitor, revision)
-            snapshots[index] = monitor | {"stopped": True}
+            snapshots[index] = await stop_release_monitor(
+                session, orchestration.workloads, monitor
+            )
             operation.monitors = list(snapshots)
             operation.updated_at = datetime.now(UTC)
             await session.commit()
@@ -160,27 +164,34 @@ async def begin(session, orchestration, revision: str) -> dict:
     return {"phase": operation.phase, "monitors": len(operation.monitors)}
 
 
-async def stop_release_monitor(session, orchestration, monitor, revision):
+async def stop_release_monitor(session, workloads, monitor):
     """Stop a monitor's worker and point the monitor at its release launch.
 
-    A monitor that restarts keeps its id, run and checkpoint; one whose stop was
-    pending is retired. On uncertainty the claim stays and the release blocks.
+    A monitor that restarts keeps its id, run and checkpoint. Pending stops and
+    deletes finish as requested. On uncertainty the claim stays and the release blocks.
     """
     service_id = monitor["service_id"]
-    if monitor["config"] is None:
-        service = await session.get(MonitoringService, service_id)
-        if service is not None and not await orchestration.stop_radar_service(
-            service.id, deployment_revision=revision
-        ):
-            raise ValueError(
-                "A retiring monitor could not stop; deployment remains blocked"
-            )
-        return
-    # The worker saves its checkpoint as it stops.
-    await orchestration.workloads.remove_intent(service_id, monitor["workload_id"])
-    await relaunch_release_monitor(
-        session, service_id, RadarStartConfig.model_validate(monitor["config"])
+    await workloads.remove_intent(service_id, monitor["workload_id"])
+    # A worker can report a fatal error after the release saved its restart plan.
+    await lock_execution_records(session, [service_id])
+    service = await session.get(
+        MonitoringService, service_id, with_for_update=True, populate_existing=True
     )
+    stopped = monitor | {"stopped": True, "config": None}
+    if service is None or not service.active:
+        return stopped
+    if service.desired_state == "deleted":
+        await purge_service_rows(session, [service_id])
+    elif service.stop_requested_at is not None:
+        await complete_stop(session, service)
+    else:
+        if monitor["config"] is None:
+            raise ValueError("A restarting monitor has no saved release launch")
+        await relaunch_release_monitor(
+            session, service, RadarStartConfig.model_validate(monitor["config"])
+        )
+        return monitor | {"stopped": True}
+    return stopped
 
 
 async def resume(session, orchestration, revision: str) -> dict:
@@ -371,8 +382,7 @@ async def abort(session, revision: str) -> dict:
         if monitor.get("restarted") or service.workload_id:
             restarted.append(service_id)
             continue
-        complete_stop(service, RELEASE_ABORTED_DETAIL)
-        await complete_stopped_runs(session, [service_id])
+        await complete_stop(session, service, RELEASE_ABORTED_DETAIL)
         not_restarted.append(service_id)
     aborted_phase = operation.phase
     operation.phase = "complete"

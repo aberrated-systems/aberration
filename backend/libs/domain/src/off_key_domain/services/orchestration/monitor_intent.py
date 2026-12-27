@@ -84,16 +84,23 @@ async def purge_service_rows(session, service_ids: list[str]) -> int:
     return int(result.rowcount or 0)
 
 
-def complete_stop(service: MonitoringService, detail: str | None = None) -> None:
-    """Complete a durable stop request after workload removal succeeds."""
+async def complete_stop(
+    session, service: MonitoringService, detail: str | None = None
+) -> None:
+    """Publish the confirmed stop and end any open run under the execution locks."""
     if detail is None:
         detail = (
             STOP_DETAILS[service.stop_reason]
             if service.stop_reason
             else "Monitor stopped."
         )
+    failure = service.operational_status if service.stop_reason == "run_failed" else {}
     status = RadarOperationalStatus(
-        stage="stopped", detail=detail, updated_at=datetime.now(UTC)
+        stage="stopped",
+        detail=detail,
+        error=failure.get("error"),
+        pipeline_state=failure.get("pipeline_state"),
+        updated_at=datetime.now(UTC),
     )
     service.desired_state = "stopped"
     service.lifecycle_version = next_lifecycle_version(service)
@@ -102,3 +109,5 @@ def complete_stop(service: MonitoringService, detail: str | None = None) -> None
     service.operational_status = status.model_dump(mode="json", exclude_none=True)
     service.stop_requested_at = None
     service.stop_reason = None
+    await session.flush()
+    await complete_stopped_runs(session, [service.id])

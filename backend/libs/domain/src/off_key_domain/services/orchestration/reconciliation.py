@@ -10,7 +10,7 @@ from off_key_core.db.base import get_async_session_local
 from off_key_core.db.collection import lock_collection_configuration
 from off_key_core.db.maintenance import is_deployment_in_progress
 from off_key_core.db.models import MonitoringService, PipelineRun, PipelineRunEvent
-from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
+from off_key_core.db.pipeline_locks import lock_execution_records
 from off_key_core.db.run_events import RUN_EVENT_LIMIT, run_event
 from sqlalchemy import func, select
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
@@ -369,8 +369,7 @@ class RadarStatusReconciliationService:
         if service.desired_state == "deleted":
             await purge_service_rows(session, [service.id])
         elif service.stop_requested_at is not None or service.active:
-            complete_stop(service)
-            await complete_stopped_runs(session, [service.id])
+            await complete_stop(session, service)
         elif self._is_purge_due(service):
             await purge_service_rows(session, [service.id])
 

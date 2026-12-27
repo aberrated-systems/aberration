@@ -278,34 +278,28 @@ class DatabaseWriter:
             "updated_at": datetime.now(UTC).isoformat(),
         }
         try:
-            status.update(pipeline_state=diagnostics, coverage=coverage)
+            status.update(pipeline_state=diagnostics, coverage=coverage or {})
             payload = json.dumps(status, allow_nan=False)
         except (ValueError, TypeError):
             payload = json.dumps({"stage": "failed", "error": error[:4000]})
         async with self._flush_lock, self._session() as session:
             await self._assert_checkpoint_ownership(session)
             service_id = self._checkpoint_service_id or self.service_id
-            if execution is not None:
-                updated = cast(
-                    CursorResult[Any],
-                    await session.execute(
-                        FAIL_PIPELINE_RUN,
-                        {
-                            "error": error[:4000],
-                            "run_id": execution.run_id,
-                            "service_id": service_id,
-                            "status": payload,
-                        },
-                    ),
-                )
-                if updated.rowcount != 1:
-                    raise self._lose_checkpoint_ownership()
-            if service_id:
-                await session.execute(
-                    FAIL_SERVICE_STATUS,
-                    {"status": payload, "service_id": service_id},
-                )
-            if execution is not None:
+            run_id = await session.scalar(
+                FAIL_PIPELINE_RUN,
+                {
+                    "error": error[:4000],
+                    "run_id": execution.run_id if execution is not None else None,
+                    "service_id": service_id,
+                    "status": payload,
+                },
+            )
+            if execution is not None and run_id is None:
+                raise self._lose_checkpoint_ownership()
+            await session.execute(
+                FAIL_SERVICE_STATUS, {"status": payload, "service_id": service_id}
+            )
+            if run_id is not None:
                 # The worker's unsent timeline, then the failure that ends it.
                 await self._insert_run_events(
                     session,
@@ -317,6 +311,7 @@ class DatabaseWriter:
                             "detail": {"error": error},
                         },
                     ],
+                    run_id=run_id,
                 )
             await session.commit()
 
@@ -493,13 +488,12 @@ class DatabaseWriter:
             self.total_errors += 1
         return False
 
-    def _run_event_rows(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        execution = getattr(self.config, "pipeline", None)
-        if execution is None:
-            return []
+    def _run_event_rows(
+        self, run_id: str, events: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         return [
             run_event_parameters(
-                run_id=execution.run_id,
+                run_id=run_id,
                 service_id=self.service_id,
                 source="radar",
                 kind=event["kind"],
@@ -511,14 +505,25 @@ class DatabaseWriter:
         ]
 
     async def _insert_run_events(
-        self, session: AsyncSession, events: list[dict[str, Any]]
+        self,
+        session: AsyncSession,
+        events: list[dict[str, Any]],
+        *,
+        run_id: str | None = None,
     ) -> bool:
         """Store lifecycle events without risking the status they ride with."""
-        if getattr(self.config, "pipeline", None) is None or not self.service_id:
+        if run_id is None:
+            execution = getattr(self.config, "pipeline", None)
+            if execution is None:
+                return True
+            run_id = execution.run_id
+        if not self.service_id:
             return True
         try:
             async with session.begin_nested():
-                await session.execute(INSERT_RUN_EVENT, self._run_event_rows(events))
+                await session.execute(
+                    INSERT_RUN_EVENT, self._run_event_rows(run_id, events)
+                )
         except Exception as error:
             logger.warning(
                 "event=radar.run_events_write_failed count=%s error=%s",

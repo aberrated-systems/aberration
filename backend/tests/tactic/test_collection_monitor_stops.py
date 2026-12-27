@@ -60,6 +60,7 @@ def stops(monkeypatch, tmp_path):
                 yield MagicMock(
                     execute=AsyncMock(side_effect=session.execute),
                     get=AsyncMock(side_effect=session.get),
+                    flush=AsyncMock(side_effect=session.flush),
                 )
 
     monkeypatch.setattr(collection, "get_async_session_local", AsyncTransaction)
