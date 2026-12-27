@@ -119,10 +119,15 @@ async def test_real_monitor_reports_stale_peer_and_total_silence_and_recovers(
         AsyncMock(return_value=RestoredRuntime(service=_StubDetector())),
     )
 
-    async def publish(sensor, value):
-        await log_reading(
-            telemetry_log, f"telemetry/activity/{sensor}", value, datetime.now(UTC)
-        )
+    async def publish_and_wait(*readings: tuple[str, int]) -> None:
+        reader = monitor.telemetry_log
+        assert reader is not None
+        expected = reader.message_count + len(readings)
+        for sensor, value in readings:
+            await log_reading(
+                telemetry_log, f"telemetry/activity/{sensor}", value, datetime.now(UTC)
+            )
+        await wait_until(lambda: reader.message_count == expected)
 
     def operational():
         return monitor.health_monitor.get_health_status().metrics["operational_status"]
@@ -136,30 +141,21 @@ async def test_real_monitor_reports_stale_peer_and_total_silence_and_recovers(
         index = 0
         while operational()["stage"] != "operational":
             assert time.monotonic() < deadline, operational()
-            expected_processed = monitor.message_processor.message_count + 1
-            for sensor in ("a", "b"):
-                await publish(sensor, index % 5 + 1)
-            await wait_until(
-                lambda expected=expected_processed: (
-                    monitor.message_processor.message_count >= expected
-                )
-            )
+            value = index % 5 + 1
+            await publish_and_wait(("a", value), ("b", value))
             index += 1
-        assert operational()["activity"]["last_inference_at"] is not None
         previous_inference = operational()["activity"]["last_inference_at"]
+        assert previous_inference is not None
 
         async def outlast_every_limit():
             # Each reading's limit is learned from its own arrivals.
             limits = operational()["activity"]["stale_after_seconds"]
             assert set(limits) == {"a", "b"}
-            await asyncio.sleep(max(limits.values()) + 0.05)
+            expires_at = monitor.log_clock() + max(limits.values())
+            await wait_until(lambda: monitor.log_clock() > expires_at)
 
         await outlast_every_limit()
-        received = monitor.message_processor.received_message_count
-        await publish("a", 4)
-        await wait_until(
-            lambda: monitor.message_processor.received_message_count > received
-        )
+        await publish_and_wait(("a", 4))
         status = operational()
         assert status["stage"] == "degraded"
         assert status["activity"]["stale_sensors"] == ["b"]
@@ -168,15 +164,12 @@ async def test_real_monitor_reports_stale_peer_and_total_silence_and_recovers(
         # The observation that would have held b's old value was dropped and
         # counted, so the monitor shows the gap from now on.
         assert status["coverage"]["dropped_by_reason"] == {"stale_reading": 1}
-        await publish("b", 4)
         # That drop used up a's value too: the next observation needs a again.
-        await publish("a", 5)
-        await wait_until(
-            lambda: (
-                operational()["activity"]["last_inference_at"] != previous_inference
-                and not operational()["activity"]["inputs_stalled"]
-            )
-        )
+        await publish_and_wait(("b", 4), ("a", 5))
+        recovered = operational()["activity"]
+        assert recovered["last_inference_at"] is not None
+        assert recovered["last_inference_at"] != previous_inference
+        assert not recovered["inputs_stalled"]
         # The next snapshot must age inputs even when no more callbacks occur.
         await outlast_every_limit()
         status = operational()
