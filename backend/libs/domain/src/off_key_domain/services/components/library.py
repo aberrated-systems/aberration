@@ -872,7 +872,7 @@ class ComponentLibrary:
                 "peak_attributions": summary["peak_attributions"],
                 "recording": recording_ndjson,
                 "manifest": replay_manifest(
-                    request, csv, ran.lines, label_intervals, model_revisions, FUEL
+                    request, csv, ran.lines, labels, model_revisions, FUEL
                 ),
             }
         )

@@ -114,7 +114,10 @@ async def test_dataset_replay_refuses_two_values_in_the_same_millisecond(dataset
 
 async def test_uneven_series_can_share_a_tick_at_the_value_limit(dataset, monkeypatch):
     library, sandbox, _, _ = dataset
-    monkeypatch.setenv("COMPONENT_REPLAY_TICKS", "5")
+    monkeypatch.setattr(
+        "off_key_domain.services.components.library.get_component_settings",
+        lambda: ComponentSettings(COMPONENT_REPLAY_TICKS=5),
+    )
     await library.session.execute(
         insert(DojoSeries).values(id="y", dataset_id="data", name="rpm", position=1)
     )
@@ -136,6 +139,12 @@ async def test_uneven_series_can_share_a_tick_at_the_value_limit(dataset, monkey
         "1000,1.0,7.0",
         "1001,4.0,",
     ]
+    await library.session.execute(
+        insert(DojoPoint).values(series_id="y", timestamp=at(2), value=6)
+    )
+    with pytest.raises(ValidationError, match="smaller dataset"):
+        await library.replay_graph(User(), request)
+    sandbox.replay_graph.assert_awaited_once()
 
 
 def model_request(width, model, **settings):
@@ -240,7 +249,10 @@ async def test_only_labels_in_the_replayed_window_are_scored_and_holdouts_stay_h
     assert result.passed
     assert result.label_evaluation.total_labels == result.label_evaluation.caught == 1
     assert result.label_evaluation.recall == 1
-    assert (await library.replay_graph(Agent(), request)).label_evaluation is None
+    assert result.manifest.labels_digest is not None
+    hidden = await library.replay_graph(Agent(), request)
+    assert hidden.label_evaluation is None
+    assert hidden.manifest.labels_digest is None
 
 
 @pytest.mark.parametrize(

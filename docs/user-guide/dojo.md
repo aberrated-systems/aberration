@@ -39,9 +39,9 @@ Open a dataset to add or curate labels in three ways:
 
 Dataset replay reads every value of the bound series or refuses the request before execution. If the combined inputs exceed the configured budget (200,000 values by default), choose fewer series or create a smaller snapshot. This keeps early faults in the evaluation even when the last part of the dataset would fit on its own.
 
-Server replays align the selected series on a shared millisecond clock. Different series can share a tick. If a single series has two values in the same millisecond, resample it before replay. The aligned table can contain up to 1,000,000 cells, counting empty cells.
+Dataset replays align the selected series on a shared millisecond clock. Different series can share a tick. If a single series has two values in the same millisecond, resample it before replay. The aligned table can contain up to 1,000,000 cells, counting empty cells.
 
-For host-backed models the server estimates how many windows a fully populated table could produce. Each model can plan up to 4,000,000 values across its windows, with up to 1,000,000 values per batch and 256 model calls across the graph. If the estimate exceeds a limit, shorten the dataset, reduce the model context or increase the stride.
+Before replaying a dataset with host-backed models, the server estimates how many windows a fully populated table could produce. Each model can plan up to 4,000,000 values across its windows, with up to 1,000,000 values per batch and 256 model calls across the graph. If the estimate exceeds a limit, shorten the dataset, reduce the model context or increase the stride.
 
 Only labels that overlap the time span of the selected readings count. A failed, incomplete or out-of-order recording has no label score or daily firing rate. Check `passed` and `failure` before comparing results. Partial firings are available for diagnosis.
 

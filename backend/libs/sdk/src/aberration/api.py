@@ -977,7 +977,7 @@ class GraphReplayManifest(TypedDict):
     bindings: dict[str, list[str]] | None
     # SHA-256 of the exact UTF-8 CSV given to the host.
     input_digest: str
-    # Digest of visible label intervals only.
+    # Digest of visible label intervals overlapping the replay window.
     labels_digest: str | None
     max_stale_ms: int | None
     fuel: int
