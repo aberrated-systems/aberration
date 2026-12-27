@@ -173,6 +173,9 @@ class LibraryComponentSummary(BaseModel):
 class FiredAt(BaseModel):
     time: int = Field(description="Milliseconds since the epoch.")
     port: str
+    lane: int = Field(default=0, ge=0, description="Zero-based feature index.")
+    evidence_from: int | None = None
+    evidence_to: int | None = None
     reason: str
     strength: float | None
     attributions: list[FeatureAttribution] = Field(

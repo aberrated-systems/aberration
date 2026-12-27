@@ -295,11 +295,8 @@ def test_component_graph_result_projects_to_evidence_and_anomalies(tmp_path: Pat
 
 
 def test_extract_events_ignores_wired_intermediate_events_and_preserves_alarm_window():
-    from off_key_radar.component_detector import (
-        _extract_events,
-        _extract_score,
-        _wired_sources,
-    )
+    from off_key_core.components.events import terminal_events, wired_sources
+    from off_key_radar.component_detector import _extract_score
 
     graph = {
         "format": "aberration.graph/1",
@@ -314,7 +311,7 @@ def test_extract_events_ignores_wired_intermediate_events_and_preserves_alarm_wi
             {"from": "rule.fired", "to": "debounce.in"},
         ],
     }
-    wired = _wired_sources(graph)
+    wired = wired_sources(graph)
 
     # Intermediate rule.fired is suppressed by debounce.alarm=None: no alarm,
     # and smooth.mean (42.5 C) must not leak into anomaly_score.
@@ -324,7 +321,7 @@ def test_extract_events_ignores_wired_intermediate_events_and_preserves_alarm_wi
         "rule.fired": {"reason": "transient spike", "strength": 6.0},
         "debounce.alarm": None,
     }
-    suppressed_events = _extract_events(suppressed_ports, wired_sources=wired)
+    suppressed_events = terminal_events(suppressed_ports, wired_sources=wired)
     assert suppressed_events == []
     assert (
         _extract_score(suppressed_ports, suppressed_events, wired_sources=wired) == 0.0
@@ -342,7 +339,7 @@ def test_extract_events_ignores_wired_intermediate_events_and_preserves_alarm_wi
             "evidence_to": 1766000005000,
         },
     }
-    alarm_events = _extract_events(alarm_ports, wired_sources=wired)
+    alarm_events = terminal_events(alarm_ports, wired_sources=wired)
     assert len(alarm_events) == 1
     assert alarm_events[0]["port"] == "debounce.alarm"
     assert alarm_events[0]["evidence_from"] == 1766000000000

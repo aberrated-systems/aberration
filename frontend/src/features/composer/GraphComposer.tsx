@@ -96,7 +96,7 @@ export function GraphComposer() {
   const [startPrefill, setStartPrefill] = useState<StartPrefill>();
   const [error, setError] = useState("");
   const [canvasKey, setCanvasKey] = useState(0);
-  const [recording, setRecording] = useState<Recording>();
+  const [recording, setRecording] = useState<Recording & { events: number[] }>();
   const [tick, setTick] = useState(0);
   const [digest, setDigest] = useState<string>();
   const [caption, setCaption] = useState<string>();
@@ -134,15 +134,15 @@ export function GraphComposer() {
     void graphDigest(graph).then(value => { if (current) setDigest(value); });
     return () => { current = false; };
   }, [graph]);
-  const events = useMemo(() => recording ? anyFirings(recording) : [], [recording]);
   const currentTick = recording?.ticks[Math.min(tick, Math.max(recording.ticks.length - 1, 0))];
   const values = currentTick?.ports;
-  const showRecording = useCallback((next: Recording, made?: string) => {
-    setRecording(next);
+  const showRecording = (next: Recording, made?: string, wires = graph.wires) => {
+    const events = anyFirings(next, wires);
+    setRecording({ ...next, events });
     setCaption(made);
     setError("");
-    setTick(anyFirings(next)[0] ?? peakAttributedTick(next) ?? 0);
-  }, []);
+    setTick(events[0] ?? peakAttributedTick(next) ?? 0);
+  };
   const notice = recording && digest && recording.header.graph !== digest
     ? "This recording was made for another version of this graph. Ports it does not know show no value." : undefined;
   const issues = useMemo(() => graphIssues(graph, library), [graph, library]);
@@ -160,10 +160,10 @@ export function GraphComposer() {
   }, []);
   useEffect(() => stopReplay, [stopReplay]);
   /** Shows a recorded replay and keeps its readings, so the graph can be replayed on them after an edit. */
-  const openRecording = (next: Recording, inputs: Graph["inputs"]) => {
-    const ticks = readingsOf(next, { ...graph, inputs, nodes: [], wires: [] });
-    readings.current = ticks && !next.failure ? { inputs, ticks } : undefined;
-    showRecording(next);
+  const openRecording = (next: Recording, source: Graph) => {
+    const ticks = readingsOf(next, source);
+    readings.current = ticks && !next.failure ? { inputs: source.inputs, ticks } : undefined;
+    showRecording(next, undefined, source.wires);
   };
   const open = useCallback((next: Graph, customPositions?: Positions, loadedId?: string) => {
     stopReplay();
@@ -438,7 +438,7 @@ export function GraphComposer() {
           open(EXAMPLE);
           const request = opened.current;
           void loadExample()
-            .then(example => { if (opened.current === request) openRecording(example, EXAMPLE.inputs); })
+            .then(example => { if (opened.current === request) openRecording(example, EXAMPLE); })
             .catch(reason => setError(getErrorMessage(reason)));
         }}>Replay example</button>
         <button type="button" disabled={running || issues.length > 0}
@@ -456,7 +456,7 @@ export function GraphComposer() {
             event.target.value = "";
             if (!chosen) return;
             stopReplay();
-            void chosen.text().then(text => openRecording(parseRecording(text), graph.inputs)).catch(reason => setError(getErrorMessage(reason)));
+            void chosen.text().then(text => openRecording(parseRecording(text), graph)).catch(reason => setError(getErrorMessage(reason)));
           }} />
         <input ref={file} type="file" accept=".json,application/json" hidden aria-label="Graph file"
           onChange={event => {
@@ -477,7 +477,7 @@ export function GraphComposer() {
         : "This graph is complete: every input has a wire and every setting is in range."}
       {issues.some(issue => !issue.node) && ` ${issues.filter(issue => !issue.node).map(issue => issue.message).join(" ")}`}
     </p>
-    {recording && <ReplayScrubber key={`${recording.header.graph}:${recording.header.from}:${canvasKey}`} recording={recording} tick={tick} events={events} onTick={setTick} notice={notice} caption={caption} attributions={scrubberAttributions} />}
+    {recording && <ReplayScrubber key={`${recording.header.graph}:${recording.header.from}:${canvasKey}`} recording={recording} tick={tick} events={recording.events} onTick={setTick} notice={notice} caption={caption} attributions={scrubberAttributions} />}
     <div className={`cp-workspace${hasPanel ? " has-panel" : ""}`}>
       <ComponentLibrary entries={entries} open={preview} onOpen={component => { setPreview(component); setSelected(undefined); setStartingMonitor(false); }} />
       <ComposerCanvas key={canvasKey} graph={graph} library={library} issues={issues} positions={positions} selected={selected} values={values}

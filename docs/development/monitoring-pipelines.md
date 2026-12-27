@@ -56,6 +56,8 @@ Key invariants enforced identically by `frontend/src/features/composer/graph.ts`
 
 Saved workspace graphs live in `/v1/components/graphs` (storing `{name, description, graph, layout}`).
 
+Replay and live monitoring count only terminal events and alarms. An event consumed by a downstream step remains visible for inspection, but cannot trigger a second alarm. Each firing includes its zero-based feature lane and any alarm evidence window. The replay API counts every firing, including simultaneous lanes, and returns the first 200 in detail. The composer marks each affected tick once, matching the live decision to raise or mute an alarm at that tick.
+
 ## Component contract and Wasmtime host
 
 All WebAssembly components target `components/wit/component.wit` (`package aberration:component@0.1.0`). The world exports `describe`, `init`, `restore` and an `instance` resource (`step`, `learn`, `snapshot`), and **imports nothing**—no WASI, no clock, no filesystem, no sockets and no ambient entropy.

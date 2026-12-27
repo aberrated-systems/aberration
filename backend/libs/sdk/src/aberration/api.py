@@ -879,6 +879,10 @@ class FiredAt(TypedDict):
     # Milliseconds since the epoch.
     time: int
     port: str
+    # Zero-based feature index.
+    lane: int
+    evidence_from: NotRequired[int | None]
+    evidence_to: NotRequired[int | None]
     reason: str
     strength: float | None
     # Per-sensor attributions at this firing when produced by a multivariate model.

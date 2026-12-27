@@ -563,6 +563,9 @@ export type FeatureAttribution = {
 export type FiredAt = {
   time: number;
   port: string;
+  lane: number;
+  evidence_from?: number | null;
+  evidence_to?: number | null;
   reason: string;
   strength: number | null;
   attributions: Array<FeatureAttribution>;
