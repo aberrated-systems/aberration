@@ -290,7 +290,21 @@ async def test_abort_stops_unrestarted_monitor_that_failed_during_resume(monkeyp
             operational_updated_at=None,
         ),
     }
+    failed = SimpleNamespace(
+        id="w-failed",
+        state="failed",
+        desired="run",
+        labels={"radar_service_id": "failed-resume"},
+    )
+    starting = SimpleNamespace(
+        id="w-starting",
+        state="pending",
+        desired="run",
+        labels={"radar_service_id": "starting-resume"},
+    )
     session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[failed, starting]),
+        delete=AsyncMock(),
         get=AsyncMock(
             side_effect=lambda model, key, **_kwargs: (
                 operation
@@ -311,6 +325,7 @@ async def test_abort_stops_unrestarted_monitor_that_failed_during_resume(monkeyp
         "not_restarted": ["failed-resume"],
     }
     assert services["failed-resume"].desired_state == "stopped"
+    session.delete.assert_awaited_once_with(failed)
     assert (
         services["failed-resume"].operational_status["detail"]
         == deployment.RELEASE_ABORTED_DETAIL

@@ -35,7 +35,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ValidationError
 from ..orchestration.radar import RadarOrchestrationService
-from ..pipelines import history
 
 COMPONENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -328,16 +327,7 @@ async def start_component_graph_monitor(
     )
     service = await (
         orchestrator or RadarOrchestrationService(session)
-    ).create_radar_service(start_cfg)
-    if caller is not None:
-        history.record(
-            session,
-            service.id,
-            "started",
-            caller,
-            shadow=request.shadow,
-        )
-        await session.commit()
+    ).create_radar_service(start_cfg, caller=caller)
     return ComponentGraphMonitorStarted(
         monitor_id=service.id,
         display_name=display_name,

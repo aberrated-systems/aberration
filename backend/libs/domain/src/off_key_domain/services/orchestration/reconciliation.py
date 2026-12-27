@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .monitor_intent import (
     complete_stop,
-    next_lifecycle_version,
+    mark_stopping,
     purge_service_rows,
     request_stop_values,
 )
@@ -357,9 +357,7 @@ class RadarStatusReconciliationService:
                     detail={"error": error, "workload_status": observation},
                 )
             )
-        service.desired_state = "stopped"
-        service.stop_requested_at = now
-        service.lifecycle_version = next_lifecycle_version(service)
+        mark_stopping(service, now)
         logger.warning(
             "event=tactic.radar_worker_abandoned service_id=%s workload_status=%s",
             service.id,
@@ -372,7 +370,7 @@ class RadarStatusReconciliationService:
         if service.desired_state == "deleted":
             await purge_service_rows(session, [service.id])
         elif service.stop_requested_at is not None or service.active:
-            complete_stop(service)
+            complete_stop(service, "The worker has stopped.")
             await complete_stopped_runs(session, [service.id])
         elif self._is_purge_due(service):
             await purge_service_rows(session, [service.id])

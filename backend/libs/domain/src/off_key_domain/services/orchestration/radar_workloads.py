@@ -2,22 +2,23 @@
 
 A workload is a row of ``radar_workloads``. Creating one asks the pool to run
 it; a pool replica claims it with a lease and runs it as a child process. No
-TACTIC or API process reaches Docker. Each call here runs in a short
-transaction of its own, so it never holds a caller's transaction open while it
-waits for the pool.
+TACTIC or API process reaches Docker. The manager uses short transactions of
+its own so it never holds a caller's transaction open while waiting for the pool.
 """
 
 import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from off_key_core.db.base import get_async_session_local
+from off_key_core.db.models import MonitoringService
 from off_key_core.db.workloads import WORKLOAD_DONE, RadarWorkload
 from off_key_core.schemas.radar_launch import MonitorLaunch
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config.config import get_tactic_settings
 from .radar_launch import build_radar_workload_labels
@@ -74,6 +75,43 @@ def observed_state(row: RadarWorkload) -> str:
     ):
         return "pending"
     return row.state
+
+
+async def abort_unconfirmed_restart(
+    session: AsyncSession, service: MonitoringService
+) -> Literal["restarted", "stopping", "stopped"]:
+    """Resolve a release restart in the transaction holding the monitor lock.
+
+    Lock the pool row too so a pending child cannot be claimed during abort.
+    A running child must acknowledge the stop before its readings are free.
+    """
+    identity = (
+        RadarWorkload.id == service.workload_id
+        if service.workload_id
+        else RadarWorkload.name == radar_workload_name(service.id)
+    )
+    row = await session.scalar(
+        select(RadarWorkload)
+        .where(identity)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        return "stopped"
+    if workload_labels(row).get("radar_service_id") != service.id:
+        raise ValueError("Cannot stop a RADAR workload with a different owner")
+    if (
+        service.workload_id is not None
+        and service.operational_stage != "failed"
+        and row.desired == "run"
+        and row.state not in WORKLOAD_DONE
+    ):
+        return "restarted"
+    if row.state == RUNNING:
+        row.desired = "stop"
+        return "stopping"
+    await session.delete(row)
+    return "stopped"
 
 
 class WorkloadEnded(RuntimeError):

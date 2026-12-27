@@ -15,7 +15,10 @@ from off_key_core.db.pipeline_claims import (
 )
 from off_key_core.db.pipeline_locks import complete_stopped_runs, lock_execution_records
 from off_key_core.schemas.radar import RadarStartConfig
-from off_key_domain.services.orchestration.monitor_intent import complete_stop
+from off_key_domain.services.orchestration.monitor_intent import (
+    complete_stop,
+    mark_stopping,
+)
 from off_key_domain.services.orchestration.radar import RadarOrchestrationService
 from off_key_domain.services.orchestration.radar_lifecycle import (
     RadarLifecycleController,
@@ -23,6 +26,9 @@ from off_key_domain.services.orchestration.radar_lifecycle import (
 from off_key_domain.services.orchestration.radar_status import (
     RUNTIME_STATUS_STALE_AFTER_SECONDS,
     heartbeat_age_seconds,
+)
+from off_key_domain.services.orchestration.radar_workloads import (
+    abort_unconfirmed_restart,
 )
 from off_key_domain.services.pipelines.release import (
     normalize_saved_launch,
@@ -339,13 +345,12 @@ async def finish(session, revision: str) -> dict:
 async def abort(session, revision: str) -> dict:
     """Reopen catalog and monitor changes without verifying the restarted monitors.
 
-    For a release that cannot finish: monitors it restarted keep running as they
-    are. Monitors it stopped and did not restart are stopped, since their launch
-    names an image that may never run; they are reported so they can be started
-    again from the workbench.
+    Keep restarted monitors running. Request shutdown for unconfirmed starts
+    without waiting on the pool.
+    Reconciliation releases a running worker's claim once the worker exits.
     """
     await lock_collection_configuration(session)
-    operation = await session.get(DeploymentMaintenance, 1)
+    operation = await session.get(DeploymentMaintenance, 1, populate_existing=True)
     if operation is None or operation.revision != revision:
         raise ValueError("No matching deployment maintenance operation")
     if operation.phase == "complete":
@@ -363,13 +368,19 @@ async def abort(session, revision: str) -> dict:
         )
         if service is None:
             continue
-        if monitor.get("restarted") or (
-            service.workload_id and service.operational_stage != "failed"
-        ):
+        state = (
+            "restarted"
+            if monitor.get("restarted")
+            else await abort_unconfirmed_restart(session, service)
+        )
+        if state == "restarted":
             restarted.append(service_id)
             continue
-        complete_stop(service, RELEASE_ABORTED_DETAIL)
-        await complete_stopped_runs(session, [service_id])
+        if state == "stopping":
+            mark_stopping(service, datetime.now(UTC))
+        else:
+            complete_stop(service, RELEASE_ABORTED_DETAIL)
+            await complete_stopped_runs(session, [service_id])
         not_restarted.append(service_id)
     aborted_phase = operation.phase
     operation.phase = "complete"

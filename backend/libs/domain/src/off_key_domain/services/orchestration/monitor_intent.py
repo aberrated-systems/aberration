@@ -36,6 +36,13 @@ def next_lifecycle_version(service: MonitoringService) -> int:
     return (getattr(service, "lifecycle_version", None) or 1) + 1
 
 
+def mark_stopping(service: MonitoringService, now: datetime) -> None:
+    """Fence new starts while retaining the claim until the pool confirms exit."""
+    service.desired_state = "stopped"
+    service.stop_requested_at = now
+    service.lifecycle_version = next_lifecycle_version(service)
+
+
 def mark_deleting(service: MonitoringService) -> None:
     """Record delete intent."""
     service.desired_state = "deleted"

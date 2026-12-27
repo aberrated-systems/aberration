@@ -75,6 +75,7 @@ class RadarOrchestrationService:
         self,
         config: RadarStartConfig,
         *,
+        caller: User | Agent | None = None,
         deployment_revision: str | None = None,
         activation_id: str | None = None,
         execution_service_id: str | None = None,
@@ -169,8 +170,7 @@ class RadarOrchestrationService:
                 shadow=config.shadow,
             )
 
-        # Commit desired state and its sensor claim before any external mutation.
-        # Even cancellation or a lost pool reply now leaves a recoverable owner.
+        # Recovery needs the original starter even if the pool reply is lost.
         service_record = MonitoringService(
             id=db_service_id,
             workload_id=None,
@@ -191,6 +191,10 @@ class RadarOrchestrationService:
         )
         try:
             self.session.add(service_record)
+            if caller is not None:
+                history.record(
+                    self.session, db_service_id, "started", caller, shadow=config.shadow
+                )
             await self.session.commit()
         except BaseException:
             await self.session.rollback()

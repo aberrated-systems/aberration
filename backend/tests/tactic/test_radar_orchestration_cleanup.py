@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from off_key_core.db import collection_runtime
+from off_key_core.db.models import Agent
 from off_key_domain.services.orchestration import (
     radar as radar_module,
 )
@@ -467,7 +468,16 @@ async def test_create_radar_service_never_launches_before_intent_commit(
 ):
     session = _session(scalars_result(first=None))
     session.add = MagicMock()
-    session.commit.side_effect = RuntimeError("commit failed")
+    caller = Agent(id=7, name="Designer", starts="shadow")
+
+    async def fail_intent_commit():
+        monitor, started = [call.args[0] for call in session.add.call_args_list]
+        assert started.service_id == monitor.id
+        assert started.event == "started" and started.shadow
+        assert started.agent_id == caller.id
+        raise RuntimeError("commit failed")
+
+    session.commit.side_effect = fail_intent_commit
     monkeypatch.setattr(
         radar_module,
         "build_monitor_launch",
@@ -482,9 +492,9 @@ async def test_create_radar_service_never_launches_before_intent_commit(
             form_launch(
                 service_name="radar-duplicate",
                 topics=[selected_collection.accepted_topic],
-                monitoring={"strategy": "static_baseline", "model_type": "pyod_knn"},
+                shadow=True,
             ),
-            deployment_revision="release",
+            caller=caller,
         )
 
     session.rollback.assert_awaited_once()

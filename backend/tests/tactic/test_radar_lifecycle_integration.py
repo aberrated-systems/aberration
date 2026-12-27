@@ -4,19 +4,20 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from off_key_core.db.collection import lock_collection_configuration
 from off_key_core.db.migrate import apply_migrations
-from off_key_core.db.models import MonitoringService
+from off_key_core.db.models import Agent, MonitorEventRecord, MonitoringService
 from off_key_core.db.workloads import RadarWorkload
 from off_key_core.schemas.collection_policy import CollectionPolicy
 from off_key_core.schemas.system import SystemChange
 from off_key_core.schemas.system_collection import SystemCollectionChange
 from off_key_domain.config.system_live import SystemLiveSettings
-from off_key_domain.errors import ConflictError
+from off_key_domain.errors import ConflictError, ForbiddenError
 from off_key_domain.services.catalogue import system_collection
 from off_key_domain.services.catalogue.system import SystemService
 from off_key_domain.services.orchestration import (
@@ -296,6 +297,56 @@ async def test_cancelled_creation_is_adopted_once_and_keeps_sensor_claim(
             )
             == 1
         )
+
+
+@pytest.mark.asyncio
+async def test_recovered_shadow_monitor_keeps_its_original_starter(
+    lifecycle_database, monkeypatch
+):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    owner = Agent(id=7, name="Designer", key_hash="h", starts="shadow")
+    other = Agent(id=8, name="Other", key_hash="other", starts="shadow")
+    config = form_launch(service_name="recover-shadow", shadow=True)
+    monkeypatch.setattr(
+        radar_module.RadarOrchestrationService,
+        "_collection_fingerprint",
+        AsyncMock(return_value="review-collection"),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            workloads, "validate_started", AsyncMock(side_effect=TimeoutError)
+        )
+        async with sessions() as session:
+            orchestration = radar_module.RadarOrchestrationService(
+                session, workloads=workloads
+            )
+            with pytest.raises(TimeoutError):
+                await orchestration.create_radar_service(config, caller=owner)
+
+    async with sessions() as session:
+        service = (await session.scalars(select(MonitoringService))).one()
+        assert service.workload_id is None
+        record = (await session.scalars(select(MonitorEventRecord))).one()
+        assert record.service_id == service.id
+        assert record.event == "started" and record.shadow
+        assert record.author_kind == "agent" and record.agent_id == owner.id
+        assert record.author == owner.name
+        await RadarLifecycleController(session, workloads).recover_pending()
+        await session.refresh(service)
+        assert service.workload_id is not None
+        orchestration = radar_module.RadarOrchestrationService(
+            session, workloads=workloads
+        )
+        retry = await orchestration.create_radar_service(config, caller=other)
+        assert retry.id == service.id
+        assert (
+            await session.scalar(select(func.count()).select_from(MonitorEventRecord))
+            == 1
+        )
+        with pytest.raises(ForbiddenError):
+            await orchestration.stop_monitor_as(service.id, other, "Stop")
+        assert await orchestration.stop_monitor_as(service.id, owner, "Test complete")
 
 
 @pytest.mark.asyncio
