@@ -19,9 +19,8 @@ from uuid import uuid4
 from off_key_core.components import (
     graph_uses_remote_models,
     handle_host_call,
-    is_host_builtin,
-    lookup_host_builtin,
 )
+from off_key_core.components.artifacts import artifact_digest, released_artifact
 from off_key_core.config.components import get_component_settings
 from off_key_core.db.dojo import DojoDataset, DojoLabel, DojoPoint, DojoSeries
 from off_key_core.db.models import (
@@ -61,9 +60,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...errors import ConflictError, NotFoundError, ValidationError
 from .monitors import (
     _graph_inputs,
-    _required_graph_nodes,
     _validate_graph_inputs,
     ensure_remote_models,
+    required_artifacts,
     resolve_inference_urls,
 )
 from .replays import PORT_NAME, failure, readings_csv, summarize, summarize_graph
@@ -559,22 +558,14 @@ class ComponentLibrary:
     async def _resolve_graph_artifacts(
         self, caller: User | Agent, graph: dict[str, Any]
     ) -> dict[str, bytes]:
-        needed = _required_graph_nodes(graph)
+        needed = required_artifacts(graph)
         fallback_dir = get_component_settings().COMPONENT_LIBRARY_DIR
         artifacts: dict[str, bytes] = {}
         for name, digest in needed.items():
-            if lookup_host_builtin(name) is not None:
-                if is_host_builtin(name, digest):
-                    continue
-                raise ValidationError(
-                    f"Host built-in component {name!r} digest mismatch: {digest}"
-                )
-            local = fallback_dir / f"{name}.wasm"
-            if local.is_file():
-                raw = local.read_bytes()
-                if f"sha256:{sha256(raw).hexdigest()}" == digest:
-                    artifacts[name] = raw
-                    continue
+            local = released_artifact(fallback_dir, name, digest)
+            if local is not None:
+                artifacts[name] = local
+                continue
             stmt = (
                 select(LibraryComponent)
                 .where(
@@ -598,6 +589,8 @@ class ComponentLibrary:
                 raise ValidationError(
                     f"Component {name!r} ({digest}) is not built or not visible to you."
                 )
+            if artifact_digest(row.wasm) != digest:
+                raise ValidationError(f"Component {name!r} digest mismatch.")
             artifacts[name] = row.wasm
         return artifacts
 

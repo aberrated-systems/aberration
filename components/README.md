@@ -45,9 +45,15 @@ python3 components/fixtures/composer.py --check
 ```
 
 Commit the generated files together with the Rust changes. The check rebuilds
-the files in a temporary directory and compares every byte. Saved graphs keep
-their original digests. To use a changed built-in, add it from the updated
-library and replay the new graph before starting a monitor.
+the files in a temporary directory and compares every byte. Rebuilding keeps replaced built-ins as
+`release/<name>.<sha256>.wasm`. Commit these files with the new builds.
+Server replay, admission and RADAR can then resolve old graph pins exactly.
+The browser builds contain only the current versions. To update a graph,
+add the new component from the library and replay it before starting a monitor.
+
+Only trusted release artifacts belong in this directory. Removing an archived
+file deliberately retires that build and can prevent older monitors from
+restarting. Check saved graphs and running monitors before doing so.
 
 ## Write a component
 

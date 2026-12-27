@@ -22,6 +22,7 @@ import io
 import json
 import math
 import random
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -195,6 +196,21 @@ def generate(release, browser, fixtures):
     (fixtures / "oven.recording.jsonl").write_text(recorded)
 
 
+def retain_previous_releases(current: Path, fresh: Path) -> None:
+    """Keep earlier built-ins by digest without exposing them as new cards."""
+    for path in sorted(current.glob("*.wasm")):
+        name, _, archived = path.stem.partition(".")
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name):
+            raise ValueError(f"Invalid built-in name in {path.name}")
+        if path.stem != name and archived != digest:
+            raise ValueError(f"Archived component {path.name} has the wrong digest")
+        active = fresh / f"{name}.wasm"
+        if not active.is_file() or active.read_bytes() != raw:
+            (fresh / f"{name}.{digest}.wasm").write_bytes(raw)
+
+
 def files(directory):
     return {
         p.relative_to(directory): p.read_bytes()
@@ -210,6 +226,7 @@ def main():
     outputs = [COMPONENTS / "release", COMPOSER / "builds", COMPOSER / "fixtures"]
     with TemporaryDirectory() as tmp:
         generate(*(Path(tmp) / path.name for path in outputs))
+        retain_previous_releases(outputs[0], Path(tmp) / "release")
         for path in outputs:
             generated = Path(tmp) / path.name
             if args.check:
@@ -219,6 +236,10 @@ def main():
                     )
             else:
                 shutil.copytree(generated, path, dirs_exist_ok=True)
+                if path == outputs[0]:
+                    for previous in path.glob("*.wasm"):
+                        if not (generated / previous.name).exists():
+                            previous.unlink()
 
 
 if __name__ == "__main__":
