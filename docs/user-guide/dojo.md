@@ -35,6 +35,12 @@ Open a dataset to add or curate labels in three ways:
 2. **Proposed labels (rules and agents):** enter a boolean expression over series names under **Proposed labels** (for example `flow < 12 and pump_speed > 1400`, with minimum duration and gap-merging thresholds) and click **Find intervals**, or review intervals proposed by an [agent](agents.md) via `propose_labels`. Pending proposals never affect evaluation scores until a member clicks **Add as label** (or **Add all as labels**).
 3. **Recorded alarms:** on datasets copied from catalogue history, **Recorded alarms** automatically groups alarms that live monitors raised during that window into candidate intervals you can adjust or accept with one click.
 
+### What a replay score covers
+
+Dataset replay reads every value of the bound series or refuses the request before execution. If the combined inputs exceed the configured budget (200,000 values by default), choose fewer series or create a smaller snapshot. This keeps early faults in the evaluation even when the last part of the dataset would fit on its own.
+
+Only labels that overlap the time span of the selected readings count. A failed, incomplete or out-of-order recording has no label score or daily firing rate. Check `passed` and `failure` before comparing results. Partial firings are available for diagnosis.
+
 ## Holdout labels for agent evaluation
 
 When benchmarking an agent that designs or tunes monitors, check **Hide labels from agent keys** during dataset import—or toggle **Hide labels from agents** on the dataset detail header (`labels_hidden: true`):

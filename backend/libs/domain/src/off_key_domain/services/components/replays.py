@@ -73,6 +73,30 @@ def failure(said: str | None) -> dict[str, Any] | None:
     }
 
 
+def graph_failure(
+    lines: Sequence[Mapping[str, Any]], times: Sequence[int], error: str | None
+) -> dict[str, Any] | None:
+    """Check the host's actual tick sequence before publishing quality metrics."""
+    count = 0
+    for line in lines:
+        if isinstance(line.get("failure"), Mapping):
+            return _stopped_failure(line["failure"])
+        if not isinstance(line.get("ports"), Mapping):
+            continue
+        if (
+            type(line.get("time")) is not int
+            or count >= len(times)
+            or line["time"] != times[count]
+        ):
+            return failure(f"Unexpected replay timestamp at tick {count}.")
+        count += 1
+    if error:
+        return failure(error)
+    if not count or count != len(times):
+        return failure(f"The host returned {count} of {len(times)} replay ticks.")
+    return None
+
+
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
