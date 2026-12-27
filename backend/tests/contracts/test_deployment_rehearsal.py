@@ -261,8 +261,7 @@ def wait_for_rehearsal_monitor(client, monitor_id: str) -> None:
 
 
 def exercise_component_graph(client, entity, saved: SavedGraphMonitor, batch: int):
-    """Send real MQTT telemetry and wait for fresh component_graph evidence."""
-    wait_for_rehearsal_monitor(client, saved.monitor_id)
+    """Refresh stale inputs over MQTT, then check readiness and fresh evidence."""
     publisher = MQTTClient(
         CallbackAPIVersion.VERSION2, client_id=f"rehearsal-graph-{saved.monitor_id}"
     )
@@ -287,6 +286,7 @@ def exercise_component_graph(client, entity, saved: SavedGraphMonitor, batch: in
             publish_value(base + (index % 3) * 0.05)
             time.sleep(0.1)
         publish_value(base + 40.0)
+        wait_for_rehearsal_monitor(client, saved.monitor_id)
         deadline = time.monotonic() + 120
         rows: list[dict] = []
         retries = 0
