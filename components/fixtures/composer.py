@@ -196,19 +196,33 @@ def generate(release, browser, fixtures):
     (fixtures / "oven.recording.jsonl").write_text(recorded)
 
 
-def retain_previous_releases(current: Path, fresh: Path) -> None:
-    """Keep earlier built-ins by digest without exposing them as new cards."""
-    for path in sorted(current.glob("*.wasm")):
-        name, _, archived = path.stem.partition(".")
-        raw = path.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name):
-            raise ValueError(f"Invalid built-in name in {path.name}")
-        if path.stem != name and archived != digest:
-            raise ValueError(f"Archived component {path.name} has the wrong digest")
-        active = fresh / f"{name}.wasm"
-        if not active.is_file() or active.read_bytes() != raw:
-            (fresh / f"{name}.{digest}.wasm").write_bytes(raw)
+def retain_previous_releases(current: Path, fresh: Path, *, check: bool) -> None:
+    """Keep exactly the approved builds that the current sources no longer produce."""
+    inventory = COMPONENTS / "released-builtins.txt"
+    released = set(inventory.read_text().splitlines())
+    active = {
+        f"{path.stem}.{hashlib.sha256(path.read_bytes()).hexdigest()}.wasm"
+        for path in fresh.glob("*.wasm")
+    }
+    for pin in sorted(released - active):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{64}\.wasm", pin):
+            raise SystemExit(f"Invalid built-in pin {pin!r} in {inventory}")
+        name, digest, _ = pin.split(".")
+        previous = current / pin
+        if not previous.is_file():
+            previous = current / f"{name}.wasm"
+        raw = previous.read_bytes() if previous.is_file() else None
+        if raw is None or hashlib.sha256(raw).hexdigest() != digest:
+            raise SystemExit(f"Missing or corrupt build. Restore {pin} in {current}.")
+        (fresh / pin).write_bytes(raw)
+
+    if new := sorted(active - released):
+        message = (
+            f"Add these lines to {inventory} when ready to release.\n" + "\n".join(new)
+        )
+        if check:
+            raise SystemExit(message)
+        print(message)
 
 
 def files(directory):
@@ -226,7 +240,7 @@ def main():
     outputs = [COMPONENTS / "release", COMPOSER / "builds", COMPOSER / "fixtures"]
     with TemporaryDirectory() as tmp:
         generate(*(Path(tmp) / path.name for path in outputs))
-        retain_previous_releases(outputs[0], Path(tmp) / "release")
+        retain_previous_releases(outputs[0], Path(tmp) / "release", check=args.check)
         for path in outputs:
             generated = Path(tmp) / path.name
             if args.check:
