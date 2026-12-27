@@ -450,9 +450,6 @@ class PromotionView(BaseModel):
     decided_by: str | None
     replay_id: str | None
     note: str | None
-    stub: str | None = Field(
-        default=None, description="What this step does not do yet, in plain words."
-    )
     created_at: datetime
     decided_at: datetime | None
 

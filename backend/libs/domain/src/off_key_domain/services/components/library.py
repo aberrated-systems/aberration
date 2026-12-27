@@ -75,16 +75,6 @@ FUEL = 10_000_000
 DEFAULT_LEVEL = "ask"
 NUMERIC_INPUTS = {"value", "features", "score", "p-value"}
 LISTED = 200
-STUBS = {
-    "reviewer": (
-        "No reviewer agent runs yet. Until one does, a member decides this "
-        "request as they would one that asks every time."
-    ),
-    "reviewed": (
-        "Reviewed is as far as a component goes for now: a monitor cannot run "
-        "library components until the graph host lands, so nothing reaches live."
-    ),
-}
 GUIDE = """\
 A component is one `src/lib.rs`: a type that implements `Component` (its \
 state), `card()`, `init` and `step`, and ends with `component!(Type);`. \
@@ -445,8 +435,8 @@ class ComponentLibrary:
                 )
             if port.get("type") not in NUMERIC_INPUTS:
                 raise ValidationError(
-                    f"Input {port.get('name')} takes {port.get('type')}, which no "
-                    "reading gives; replay it inside a graph once the graph host lands."
+                    f"Input {port.get('name')} takes {port.get('type')}. "
+                    "Connect a matching output and replay the graph."
                 )
         if change.bindings is not None and change.reading_id is not None:
             raise ValidationError("Give reading_id or bindings, not both.")
@@ -890,6 +880,10 @@ class ComponentLibrary:
                 state = "approved" if outcome.decision == "approve" else "declined"
                 decided_by = outcome.decided_by
                 decided_at = _now()
+        elif level == "reviewer":
+            note = ((note + "\n\n") if note else "") + (
+                "Automated review is unavailable. A member must decide this request."
+            )
         promotion = ComponentPromotion(
             component_id=row.id,
             from_stage=row.stage,
@@ -1044,29 +1038,7 @@ def _diff(parent: LibraryComponent | None, row: LibraryComponent) -> str | None:
 
 
 def _promotion(item: ComponentPromotion) -> PromotionView:
-    stub = None
-    if item.level == "reviewer" and item.state == "waiting":
-        stub = STUBS["reviewer"]
-    elif item.to_stage == "reviewed" and item.state == "approved":
-        stub = STUBS["reviewed"]
-    return PromotionView.model_validate(
-        {
-            "id": item.id,
-            "component_id": item.component_id,
-            "from_stage": item.from_stage,
-            "to_stage": item.to_stage,
-            "target": item.target,
-            "level": item.level,
-            "state": item.state,
-            "requested_by": item.requested_by,
-            "decided_by": item.decided_by,
-            "replay_id": item.replay_id,
-            "note": item.note,
-            "stub": stub,
-            "created_at": item.created_at,
-            "decided_at": item.decided_at,
-        }
-    )
+    return PromotionView.model_validate(item, from_attributes=True)
 
 
 def _replay(item: ComponentReplay) -> ReplayView:

@@ -276,6 +276,8 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 | `GET` | `/component-policy` | Read component promotion policy rules and default level (`ask`) | — |
 | `PUT` | `/component-policy` | Replace promotion policy rules (`manage_members`, members only) | Body: `rules` (`target`, optional `role` and `agent_id`, `level`: `ask`, `reviewer` or `automatic`) |
 
+A review applies to its requested `target`. Read `state`, `decided_by` and `note` for the decision or the reason a member still needs to decide. A component's `reviewed_for` lists approved targets. Shadow approval alone never grants live execution. The obsolete `stub` field has been removed.
+
 Promotion rules resolve by specificity (`+2` matching authoring `agent_id`, `+1` matching card `role`; fallback `ask`). When `level` is `reviewer` and `ANTHROPIC_API_KEY` is configured, `AnthropicComponentReviewer` audits the source and diff within size bounds, deferring to human `waiting` review if unconfigured or inconclusive.
 
 ### MCP server for agents
