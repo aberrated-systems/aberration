@@ -54,6 +54,7 @@ from off_key_core.schemas.components import (
     VersionRef,
 )
 from off_key_core.utils.forecast_client import inference_router
+from off_key_core.utils.timestamps import as_utc
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +67,7 @@ from .monitors import (
     ensure_remote_models,
     resolve_inference_urls,
 )
+from .replay_limits import validate_dataset_replay
 from .replays import (
     PORT_NAME,
     failure,
@@ -79,6 +81,8 @@ from .sandbox import Sandbox, get_sandbox
 from .source_check import problems
 
 FUEL = 10_000_000
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+MILLISECOND = timedelta(milliseconds=1)
 DEFAULT_LEVEL = "ask"
 NUMERIC_INPUTS = {"value", "features", "score", "p-value"}
 LISTED = 200
@@ -127,6 +131,10 @@ request_component_review hands it to the promotion policy."""
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _dataset_millis(timestamp: datetime) -> int:
+    return (as_utc(timestamp) - EPOCH) // MILLISECOND
 
 
 def version_string(version: int) -> str:
@@ -618,7 +626,7 @@ class ComponentLibrary:
             .limit(limit)
         )
         return [
-            (int(timestamp.timestamp() * 1000), float(value))
+            (_dataset_millis(timestamp), float(value))
             for timestamp, value in reversed(rows.all())
             if value is not None and math.isfinite(value)
         ]
@@ -683,10 +691,7 @@ class ComponentLibrary:
             .all()
         )
         intervals = [
-            (
-                int(label.start_at.timestamp() * 1000),
-                int(label.end_at.timestamp() * 1000),
-            )
+            (_dataset_millis(label.start_at), _dataset_millis(label.end_at))
             for label in labels
         ]
         return columns, intervals or None
@@ -787,6 +792,7 @@ class ComponentLibrary:
                 columns, label_intervals = await self._load_dataset_columns(
                     caller, request.dataset_id, column_specs, max_ticks
                 )
+                validate_dataset_replay(request.graph, expected_inputs, columns)
             else:
                 each = max(max_ticks // max(len(column_specs), 1), 1)
                 columns = await self._load_history_columns(
