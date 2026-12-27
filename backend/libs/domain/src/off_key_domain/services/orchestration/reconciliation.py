@@ -327,37 +327,41 @@ class RadarStatusReconciliationService:
     ) -> None:
         """End the run as failed and request the stop that releases its claim."""
         now = datetime.now(UTC)
-        error = (
-            f"The worker stopped and is not being restarted (workload: {observation}). "
-            "Start the monitor again once the cause is fixed."
-        )
-        apply_terminal_operational_status(service, observation)
         run = await session.scalar(
             select(PipelineRun).where(PipelineRun.service_id == service.id)
         )
-        if run is not None and run.ended_at is None and run.status != "failed":
-            run.status = "failed"
-            run.error = error
-            run.ended_at = now
-            run.final_status = run.final_status or service.operational_status
-            session.add(
-                run_event(
-                    run.id,
-                    "run_failed",
-                    stage="failed",
-                    occurred_at=now,
-                    detail={"error": error, "workload_status": observation},
+        if run is not None and run.status == "failed":
+            service.stop_reason = "run_failed"
+        else:
+            error = (
+                "The worker stopped and is not being restarted "
+                f"(workload: {observation}). "
+                "Start the monitor again once the cause is fixed."
+            )
+            apply_terminal_operational_status(service, observation)
+            if run is not None and run.ended_at is None:
+                run.status = "failed"
+                run.error = error
+                run.ended_at = now
+                run.final_status = run.final_status or service.operational_status
+                session.add(
+                    run_event(
+                        run.id,
+                        "run_failed",
+                        stage="failed",
+                        occurred_at=now,
+                        detail={"error": error, "workload_status": observation},
+                    )
                 )
+            service.stop_reason = "worker_exited"
+            logger.warning(
+                "event=tactic.radar_worker_abandoned service_id=%s workload_status=%s",
+                service.id,
+                observation,
             )
         service.desired_state = "stopped"
         service.stop_requested_at = now
-        service.stop_reason = "worker_exited"
         service.lifecycle_version = next_lifecycle_version(service)
-        logger.warning(
-            "event=tactic.radar_worker_abandoned service_id=%s workload_status=%s",
-            service.id,
-            observation,
-        )
 
     async def _apply_stopped(
         self, session: AsyncSession, service: MonitoringService

@@ -282,7 +282,8 @@ class MonitoringService(Base):
         CheckConstraint(
             "stop_reason IS NULL OR (desired_state = 'stopped' "
             "AND stop_requested_at IS NOT NULL "
-            f"AND stop_reason IN {get_args(MonitorStopReason)})",
+            "AND stop_reason IN ("
+            f"{', '.join(repr(item) for item in get_args(MonitorStopReason))}))",
             name="ck_services_stop_reason",
         ),
     )

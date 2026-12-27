@@ -36,6 +36,9 @@ from off_key_domain.services.orchestration.monitor_intent import complete_stop
 from off_key_domain.services.orchestration.radar import (
     RadarOrchestrationService,
 )
+from off_key_domain.services.orchestration.radar_status import (
+    derive_operational_status,
+)
 from off_key_domain.services.pipelines import release
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -167,9 +170,9 @@ def test_failed_migration_rolls_back_ddl_and_ledger_and_lock_blocks_competitors(
 @pytest.mark.asyncio
 async def test_release_can_reserve_before_adding_stop_reasons(disposable_database):
     migration = "003_monitor_stop_reason.sql"
-    previous = {
-        name: sql for name, sql in migration_files().items() if name < migration
-    }
+    all_migrations = migration_files()
+    previous = {name: sql for name, sql in all_migrations.items() if name < migration}
+    target = {name: sql for name, sql in all_migrations.items() if name <= migration}
     with disposable_database.begin() as connection:
         apply_migrations(connection, previous)
         connection.execute(
@@ -192,7 +195,7 @@ async def test_release_can_reserve_before_adding_stop_reasons(disposable_databas
             operation = await session.get(DeploymentMaintenance, 1)
             assert operation.monitors[0]["active"] is False
         with disposable_database.begin() as connection:
-            assert migration in apply_migrations(connection)["applied"]
+            assert apply_migrations(connection, target)["applied"] == [migration]
         async with AsyncSession(engine) as session:
             service = await session.get(MonitoringService, "stopping")
             assert service.active and service.stop_requested_at is not None
@@ -561,6 +564,11 @@ async def test_abort_reopens_writes_and_stops_monitors_it_did_not_restart(
             stopped = await session.get(MonitoringService, "waiting")
             assert stopped.desired_state == "stopped"
             assert not stopped.active
+            for probe in (None, "no_workload_id"):
+                assert (
+                    derive_operational_status(stopped, probe)["detail"]
+                    == deployment.RELEASE_ABORTED_DETAIL
+                )
             run = await session.get(PipelineRun, "waiting-run")
             assert run.status == "stopped"
             assert (await session.get(PipelineRun, "kept-run")).ended_at is None

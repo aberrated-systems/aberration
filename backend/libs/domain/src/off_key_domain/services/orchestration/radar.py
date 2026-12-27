@@ -340,8 +340,7 @@ class RadarOrchestrationService:
         """Reuse a matching live workload or clear a stale row before recreation."""
         if existing_service.stop_requested_at is not None:
             raise ValueError(
-                f"RADAR service '{service_name}' is stopping after a "
-                "collection change. "
+                f"RADAR service '{service_name}' is stopping. "
                 "Wait for it to stop before restarting."
             )
         service_id, workload_id = existing_service.id, existing_service.workload_id

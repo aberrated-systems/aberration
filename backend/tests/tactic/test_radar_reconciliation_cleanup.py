@@ -308,10 +308,44 @@ async def test_a_worker_swarm_stopped_restarting_fails_its_run_and_stops(
     assert workload_status in run.error
     assert service.desired_state == "stopped"
     assert service.stop_requested_at is not None
+    assert service.stop_reason == "worker_exited"
     assert service.lifecycle_version == 4
     reconciliation_module.lock_execution_records.assert_awaited_once()
     (event,) = [call.args[0] for call in session.add.call_args_list]
     assert event.kind == "run_failed"
+
+
+@pytest.mark.asyncio
+async def test_abandoned_pass_preserves_run_failed_when_run_already_failed():
+    service = _managed("failed")
+    original_status = {
+        "stage": "failed",
+        "error": "Wasm component trapped",
+        "detail": "Execution stopped; the last valid snapshot was retained",
+        "is_stale": False,
+    }
+    service.operational_status = dict(original_status)
+    run = SimpleNamespace(
+        id="run",
+        status="failed",
+        ended_at=datetime.now(UTC),
+        error="Wasm component trapped",
+        final_status=dict(original_status),
+    )
+    reconciliation = _reconciler(retention_hours=24, workload_statuses=["failed"])
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.execute = AsyncMock(return_value=scalars_result(all=[service]))
+    session.get.return_value = service
+    session.scalar = AsyncMock(return_value=run)
+
+    await reconciliation._reconcile_with_session(session)
+
+    assert service.desired_state == "stopped"
+    assert service.stop_requested_at is not None
+    assert service.stop_reason == "run_failed"
+    assert service.operational_status == original_status
+    session.add.assert_not_called()
 
 
 @pytest.mark.asyncio
