@@ -17,10 +17,10 @@ from off_key_core.components import (
     handle_host_call,
     is_host_builtin,
 )
+from off_key_core.components.artifacts import required_components
 from off_key_core.schemas.pipelines import BoundInput
 from off_key_core.schemas.radar_launch import ComponentGraphExecutionConfig
 from off_key_core.utils.forecast_client import ForecastClient, InferenceRouter
-from off_key_radar.component_artifacts import required_components
 from off_key_radar.component_detector import ComponentGraphDetectionService
 from off_key_radar.config.config import AnomalyDetectionConfig
 from off_key_radar.result_records import (
