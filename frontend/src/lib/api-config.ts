@@ -5,7 +5,11 @@
 
 import { EVIDENCE_PAGE_SIZE } from "./forward-pages";
 import { isoTimestamp } from "./timestamps";
+import type { MonitoringEvidenceCursor } from "@/types/monitoring";
+import type { TelemetryCursor } from "@/types/telemetry";
 import type { HistoryRequest } from "@/types/telemetry-history";
+
+type ReadingScope = { deviceId: string } | { readingIds: readonly string[] };
 
 export const API_CONFIG = {
   // Same-origin in every mode: Vite's dev proxy and the production nginx
@@ -30,7 +34,7 @@ export const API_CONFIG = {
       MEASUREMENTS: (
         readingId: string,
         limit?: number,
-        cursor?: { created: string; timestamp: string },
+        cursor?: TelemetryCursor,
       ) => {
         const params = new URLSearchParams();
         if (limit) params.append('limit', limit.toString());
@@ -61,7 +65,7 @@ export const API_CONFIG = {
       QUERY: '/v1/alarms/query',
       ITEM: (alarmId: string) => `/v1/alarms/${encodeURIComponent(alarmId)}`,
       /** The newest alarms of a device, or of the named readings. */
-      LIST: (scope: { deviceId: string } | { readingIds: readonly string[] }) => {
+      LIST: (scope: ReadingScope) => {
         const params = new URLSearchParams();
         if ('deviceId' in scope) params.append('device_id', scope.deviceId);
         else scope.readingIds.forEach((id) => params.append('reading_id', id));
@@ -93,13 +97,8 @@ export const API_CONFIG = {
       },
       /** Evidence of every reading of a device, or of the named readings. */
       CHART_EVIDENCE: (
-        scope: { deviceId: string } | { readingIds: readonly string[] },
-        cursor?: {
-          created: string;
-          timestamp: string;
-          monitor_id: string;
-          sequence_number: number;
-        },
+        scope: ReadingScope,
+        cursor?: MonitoringEvidenceCursor,
         monitorId?: string,
       ) => {
         const params = new URLSearchParams();
