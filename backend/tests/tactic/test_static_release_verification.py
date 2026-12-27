@@ -225,3 +225,94 @@ async def test_verify_monitor_rejects_runtime_degraded_monitor(operational_statu
     )
     with pytest.raises(ValueError):
         await deployment.verify_monitor(session, "cg-monitor")
+
+
+@pytest.mark.asyncio
+async def test_abort_stops_unrestarted_monitor_that_failed_during_resume(monkeypatch):
+    monkeypatch.setattr(deployment, "lock_collection_configuration", AsyncMock())
+    monkeypatch.setattr(deployment, "lock_execution_records", AsyncMock())
+    stopped_runs = AsyncMock()
+    monkeypatch.setattr(deployment, "complete_stopped_runs", stopped_runs)
+    operation = SimpleNamespace(
+        revision="a" * 40,
+        phase="stopped",
+        updated_at=datetime.now(UTC),
+        monitors=[
+            {
+                "service_id": "failed-resume",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "failed-resume"},
+            },
+            {
+                "service_id": "starting-resume",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "starting-resume"},
+            },
+            {
+                "service_id": "already-restarted",
+                "stopped": True,
+                "restarted": True,
+                "config": {"service_name": "already-restarted"},
+            },
+        ],
+    )
+    services = {
+        "failed-resume": SimpleNamespace(
+            id="failed-resume",
+            workload_id="w-failed",
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            operational_stage="failed",
+            operational_status={"stage": "failed"},
+            operational_updated_at=None,
+        ),
+        "starting-resume": SimpleNamespace(
+            id="starting-resume",
+            workload_id="w-starting",
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            operational_stage="starting",
+            operational_status={"stage": "starting"},
+            operational_updated_at=None,
+        ),
+        "already-restarted": SimpleNamespace(
+            id="already-restarted",
+            workload_id="w-restarted",
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            operational_stage="failed",
+            operational_status={"stage": "failed"},
+            operational_updated_at=None,
+        ),
+    }
+    session = SimpleNamespace(
+        get=AsyncMock(
+            side_effect=lambda model, key, **_kwargs: (
+                operation
+                if model is deployment.DeploymentMaintenance
+                else services[key]
+            )
+        ),
+        commit=AsyncMock(),
+    )
+
+    result = await deployment.abort(session, "a" * 40)
+
+    assert result == {
+        "phase": "complete",
+        "aborted": True,
+        "aborted_phase": "stopped",
+        "restarted": ["starting-resume", "already-restarted"],
+        "not_restarted": ["failed-resume"],
+    }
+    assert services["failed-resume"].desired_state == "stopped"
+    assert (
+        services["failed-resume"].operational_status["detail"]
+        == deployment.RELEASE_ABORTED_DETAIL
+    )
+    stopped_runs.assert_awaited_once_with(session, ["failed-resume"])

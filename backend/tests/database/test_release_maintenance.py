@@ -530,6 +530,138 @@ async def test_abort_reopens_writes_and_stops_monitors_it_did_not_restart(
 
 
 @pytest.mark.asyncio
+async def test_release_resume_retry_fails_and_abort_stops_startup_exit(
+    disposable_database, monkeypatch
+):
+    from off_key_core.db.workloads import RadarWorkload
+    from off_key_domain.services.orchestration.radar_launch import (
+        build_monitor_launch,
+        build_radar_workload_labels,
+    )
+    from off_key_domain.services.orchestration.radar_workloads import (
+        MONITOR_MODULE,
+        RadarWorkloadManager,
+    )
+    from off_key_domain.services.orchestration.workload_identity import (
+        radar_workload_name,
+    )
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    set_environment(monkeypatch, DATABASE_ENVIRONMENT)
+    monkeypatch.setenv("TACTIC_RADAR_STARTUP_GRACE_SECONDS", "0")
+    with disposable_database.begin() as connection:
+        apply_migrations(connection)
+    engine = create_async_engine(
+        disposable_database.url.set(drivername="postgresql+asyncpg")
+    )
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    workloads = RadarWorkloadManager(sessions)
+    revision = "e" * 40
+    try:
+        config = form_launch(
+            service_name="broken-release",
+            topics=["telemetry/charger-1/sine"],
+            runtime_image=TARGET_IMAGE,
+            monitoring={
+                "strategy": "static_baseline",
+                "model_type": "pyod_iforest",
+            },
+        )
+        launch = build_monitor_launch(
+            service_id="broken-id",
+            lifecycle_version=2,
+            collection_fingerprint="",
+            config=config,
+            validate_params=False,
+        )
+        async with sessions.begin() as session:
+            session.add_all(stored_revision(config))
+            await session.flush()
+            session.add(
+                MonitoringService(
+                    id="broken-id",
+                    workload_id=None,
+                    service_name=config.service_name,
+                    topics=config.topics,
+                    desired_state="running",
+                    lifecycle_version=2,
+                    config_fingerprint=launch.fingerprint(),
+                    collection_fingerprint="",
+                    operational_stage="starting",
+                    operational_status={"stage": "starting"},
+                    launch_config=config.model_dump(mode="json"),
+                )
+            )
+            run = stored_run(config, "broken-id")
+            run.id = "broken-run"
+            session.add(run)
+            session.add(
+                DeploymentMaintenance(
+                    id=1,
+                    revision=revision,
+                    phase="stopped",
+                    monitors=[
+                        {
+                            "service_id": "broken-id",
+                            "workload_id": "old-worker",
+                            "stopped": True,
+                            "restarted": False,
+                            "config": config.model_dump(mode="json"),
+                        }
+                    ],
+                    updated_at=datetime.now(UTC),
+                )
+            )
+        workload = await workloads.submit(
+            name=radar_workload_name("broken-id"),
+            module=MONITOR_MODULE,
+            runtime=TARGET_IMAGE,
+            launch=launch,
+            labels=build_radar_workload_labels(launch, TARGET_IMAGE),
+            restart=True,
+        )
+        async with sessions.begin() as session:
+            row = await session.get(RadarWorkload, workload.id)
+            row.state = "failed"
+            row.detail = "Startup failed"
+
+        async with sessions() as session:
+            orchestration = RadarOrchestrationService(session, workloads=workloads)
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="Startup failed"):
+                    await deployment.resume(session, orchestration, revision)
+                operation = await session.get(
+                    DeploymentMaintenance, 1, populate_existing=True
+                )
+                assert operation.phase == "stopped"
+                assert operation.monitors[0]["restarted"] is False
+
+            result = await deployment.abort(session, revision)
+            assert result == {
+                "phase": "complete",
+                "aborted": True,
+                "aborted_phase": "stopped",
+                "restarted": [],
+                "not_restarted": ["broken-id"],
+            }
+            stopped = await session.get(
+                MonitoringService, "broken-id", populate_existing=True
+            )
+            assert not stopped.active
+            assert stopped.desired_state == "stopped"
+            assert (
+                stopped.operational_status["detail"]
+                == deployment.RELEASE_ABORTED_DETAIL
+            )
+            ended_run = await session.get(
+                PipelineRun, "broken-run", populate_existing=True
+            )
+            assert ended_run.status == "stopped"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_reconciliation_skips_release_paused_monitors_during_maintenance(
     disposable_database, monkeypatch
 ):

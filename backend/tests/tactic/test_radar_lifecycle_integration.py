@@ -406,6 +406,106 @@ async def test_a_worker_that_ended_during_startup_reaches_reconciliation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("ended_before_heartbeat", "Startup failed"),
+        ("ended_after_heartbeat", "Startup failed"),
+        ("fatal_before_attach", "RADAR monitor failed"),
+    ],
+)
+async def test_retrying_creation_after_early_exit_or_fatal_failure_still_fails(
+    lifecycle_database, scenario, expected
+):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    service_id, workload = await pending_monitor(sessions, workloads)
+    if scenario == "ended_after_heartbeat":
+        await record_operational_status(
+            sessions, service_id, "starting", {"stage": "starting"}
+        )
+    if scenario == "fatal_before_attach":
+        await record_operational_status(
+            sessions,
+            service_id,
+            "failed",
+            {"stage": "failed", "detail": "Fatal worker failure"},
+        )
+    else:
+        async with sessions.begin() as session:
+            row = await session.get(RadarWorkload, workload.id)
+            row.state = "failed"
+            row.detail = "Startup failed"
+
+    async with sessions() as session:
+        controller = RadarLifecycleController(session, workloads)
+        with pytest.raises(RuntimeError, match=expected):
+            await controller.complete_creation(service_id)
+        service = await session.get(
+            MonitoringService, service_id, populate_existing=True
+        )
+        assert service.workload_id == workload.id
+        if scenario == "fatal_before_attach":
+            assert service.operational_status["detail"] == "Fatal worker failure"
+        with pytest.raises(RuntimeError, match=expected):
+            await controller.complete_creation(service_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", [False, True])
+async def test_stale_completion_removes_only_its_own_workload_id(
+    lifecycle_database, monkeypatch, ended
+):
+    from off_key_domain.services.orchestration.radar_workloads import WorkloadEnded
+
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    service_id, workload_v1 = await pending_monitor(sessions, workloads)
+    replacement = {}
+
+    async def replace_during_validation(current):
+        assert current.id == workload_v1.id
+        await workloads.remove(workload_v1.id)
+        async with sessions.begin() as session:
+            service = await session.get(MonitoringService, service_id)
+            service.lifecycle_version = 2
+            launch_v2 = build_monitor_launch(
+                service_id=service_id,
+                lifecycle_version=2,
+                collection_fingerprint=service.collection_fingerprint or "",
+                config=form_launch(
+                    service_name=service.service_name, topics=service.topics
+                ),
+                validate_params=False,
+            )
+            service.config_fingerprint = launch_v2.fingerprint()
+        workload_v2 = await workloads.submit(
+            name=radar_workload_name(service_id),
+            module=MONITOR_MODULE,
+            runtime=RUNTIME,
+            launch=launch_v2,
+            labels=build_radar_workload_labels(launch_v2, RUNTIME),
+            restart=True,
+        )
+        replacement["id"] = workload_v2.id
+        if ended:
+            raise WorkloadEnded(current)
+
+    monkeypatch.setattr(workloads, "validate_started", replace_during_validation)
+    async with sessions() as session:
+        with pytest.raises(
+            RuntimeError, match="changed while its workload was starting"
+        ):
+            await RadarLifecycleController(session, workloads).complete_creation(
+                service_id
+            )
+
+    surviving = await workloads.find(service_id)
+    assert surviving is not None
+    assert surviving.id == replacement["id"]
+
+
+@pytest.mark.asyncio
 async def test_deleted_intent_fences_late_worker_and_orphan_cleanup(
     lifecycle_database, pool_workloads
 ):

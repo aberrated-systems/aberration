@@ -363,7 +363,9 @@ async def abort(session, revision: str) -> dict:
         )
         if service is None:
             continue
-        if monitor.get("restarted") or service.workload_id:
+        if monitor.get("restarted") or (
+            service.workload_id and service.operational_stage != "failed"
+        ):
             restarted.append(service_id)
             continue
         complete_stop(service, RELEASE_ABORTED_DETAIL)

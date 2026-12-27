@@ -48,7 +48,12 @@ class RadarLifecycleController:
             await self.session.rollback()
             raise RuntimeError("RADAR monitor no longer requests a running workload")
         if service.workload_id:
+            workload_id = service.workload_id
+            failed = service.operational_stage == "failed"
             await self.session.commit()
+            await self.workloads.check_started(workload_id)
+            if failed:
+                raise RuntimeError("RADAR monitor failed; stop and restart it")
             return service
         try:
             launch = _saved_launch(service)
@@ -145,7 +150,10 @@ class RadarLifecycleController:
                 service.operational_status = status.model_dump(
                     mode="json", exclude_none=True
                 )
+        failed = not ended and service.operational_stage == "failed"
         await self.session.commit()
+        if failed:
+            raise RuntimeError("RADAR monitor failed; stop and restart it")
         return service
 
     async def recover_pending(self) -> None:

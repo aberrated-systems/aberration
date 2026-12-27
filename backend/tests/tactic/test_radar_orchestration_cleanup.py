@@ -347,6 +347,93 @@ async def test_an_unattached_launch_shows_its_own_status(monkeypatch, stage):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "workload_state", "expected"),
+    [
+        ("failed", "failed", "Startup failed"),
+        ("starting", "failed", "Startup failed"),
+        ("failed", "running", "RADAR monitor failed"),
+    ],
+)
+async def test_complete_creation_rejects_attached_ended_or_failed_monitor(
+    stage, workload_state, expected
+):
+    from off_key_domain.services.orchestration.radar_lifecycle import (
+        RadarLifecycleController,
+    )
+
+    row = _db_row(
+        config_fingerprint="managed",
+        workload_id="ctr-1",
+        operational_stage=stage,
+    )
+    workload = replace(monitor("ctr-1", state=workload_state), detail="Startup failed")
+    workloads = MemoryWorkloads(workload)
+    session = _session(row=row)
+
+    with pytest.raises(RuntimeError, match=expected):
+        await RadarLifecycleController(session, workloads).complete_creation(row.id)
+
+
+@pytest.mark.asyncio
+async def test_stale_attach_removes_only_its_own_workload_id():
+    from off_key_domain.services.orchestration.radar_lifecycle import (
+        RadarLifecycleController,
+    )
+
+    replacement = Workload(
+        id="ctr-v2",
+        name="radar-svc-1",
+        kind="monitor",
+        runtime="radar:test",
+        labels={"radar_service_id": "svc-1", "radar_lifecycle_version": "2"},
+        state="running",
+    )
+    workloads = MemoryWorkloads(replacement)
+    row = _db_row(
+        id="svc-1",
+        lifecycle_version=2,
+        workload_id="ctr-v2",
+        config_fingerprint="managed",
+    )
+    session = _session(row=row)
+    stale_launch = SimpleNamespace(service_id="svc-1", lifecycle_version=1)
+
+    with pytest.raises(RuntimeError, match="changed while its workload was starting"):
+        await RadarLifecycleController(session, workloads)._attach(
+            stale_launch, "ctr-v1"
+        )
+
+    assert "ctr-v2" in workloads.rows
+    assert workloads.removed == []
+
+
+@pytest.mark.asyncio
+async def test_attach_commits_workload_id_but_raises_when_monitor_already_failed():
+    from off_key_domain.services.orchestration.radar_lifecycle import (
+        RadarLifecycleController,
+    )
+
+    row = _db_row(
+        id="svc-1",
+        lifecycle_version=1,
+        workload_id=None,
+        config_fingerprint="managed",
+        operational_stage="failed",
+        operational_updated_at="2026-12-27T00:00:00Z",
+    )
+    workloads = MemoryWorkloads(monitor("ctr-1", state="running"))
+    session = _session(row=row)
+    launch = SimpleNamespace(service_id="svc-1", lifecycle_version=1)
+
+    with pytest.raises(RuntimeError, match="RADAR monitor failed"):
+        await RadarLifecycleController(session, workloads)._attach(launch, "ctr-1")
+
+    assert row.workload_id == "ctr-1"
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_delete_radar_service_leaves_db_row_when_workload_remove_fails(
     monkeypatch,
 ):

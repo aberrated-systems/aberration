@@ -181,6 +181,16 @@ class RadarWorkloadManager:
                 raise RuntimeError(f"RADAR workload {name} vanished after creation")
             return Workload.of(row)
 
+    async def check_started(self, workload_id: str) -> None:
+        """Fail when a workload vanished or the pool confirmed it ended."""
+        current = await self.get(workload_id)
+        if current is None:
+            raise RuntimeError(
+                f"RADAR workload {workload_id} disappeared during startup"
+            )
+        if current.state in WORKLOAD_DONE:
+            raise WorkloadEnded(current)
+
     async def validate_started(self, workload: Workload) -> None:
         """Fail when a new workload ends before it could run.
 
@@ -190,13 +200,7 @@ class RadarWorkloadManager:
         grace_seconds = get_tactic_settings().config.radar_startup_grace_seconds
         if grace_seconds > 0:
             await asyncio.sleep(grace_seconds)
-        current = await self.get(workload.id)
-        if current is None:
-            raise RuntimeError(
-                f"RADAR workload {workload.id} disappeared during startup"
-            )
-        if current.state in WORKLOAD_DONE:
-            raise WorkloadEnded(current)
+        await self.check_started(workload.id)
 
     async def remove_intent(self, service_id: str, workload_id: str | None) -> bool:
         """Remove an attached workload and any unknown outcome at its name."""
