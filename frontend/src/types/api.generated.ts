@@ -795,7 +795,6 @@ export type PromotionView = {
   decided_by: string | null;
   replay_id: string | null;
   note: string | null;
-  stub?: string | null;
   created_at: string;
   decided_at: string | null;
 };

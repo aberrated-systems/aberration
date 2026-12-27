@@ -179,3 +179,32 @@ def test_build_review_prompt_isolates_delimiters_and_warns_against_injection():
     assert "<untrusted_source>" in prompt
     # Closing tag inside untrusted source must not terminate the tag prematurely.
     assert prompt.count("</untrusted_source>") == 1
+
+
+def test_promotion_reports_the_recorded_decision_without_placeholder_advice():
+    from datetime import UTC, datetime
+
+    from off_key_core.db.models import ComponentPromotion
+    from off_key_domain.services.components.library import _promotion
+
+    now = datetime.now(UTC)
+    for target, state, note in [
+        ("live", "approved", "Matches the evidence."),
+        ("shadow", "waiting", "Source exceeds the review limit."),
+    ]:
+        item = ComponentPromotion(
+            id=3,
+            component_id="id",
+            from_stage="tested",
+            to_stage="reviewed",
+            target=target,
+            level="reviewer",
+            state=state,
+            requested_by="member",
+            decided_by="reviewer" if state == "approved" else None,
+            note=note,
+            created_at=now,
+        )
+        view = _promotion(item).model_dump()
+        assert "stub" not in view
+        assert (view["target"], view["state"], view["note"]) == (target, state, note)

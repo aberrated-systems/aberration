@@ -329,7 +329,6 @@ async def test_a_passing_replay_makes_the_draft_tested_and_is_recorded(library):
             "decided_by": "replay",
             "replay_id": body["id"],
             "note": "Ran all 100 ticks without a failure.",
-            "stub": None,
             "created_at": None,
             "decided_at": None,
         }
@@ -421,7 +420,6 @@ async def test_by_default_a_member_decides_each_review(library):
             "decided_by": None,
             "replay_id": asked.json()["replay_id"],
             "note": "Caught the drift.",
-            "stub": None,
             "created_at": None,
             "decided_at": None,
         }
@@ -444,7 +442,8 @@ async def test_by_default_a_member_decides_each_review(library):
         assert approved.json()["state"] == "approved"
         assert approved.json()["decided_by"] == "m1@example.test"
         assert approved.json()["note"] == "Caught the drift.\n\nLooks right."
-        assert "graph host" in approved.json()["stub"]
+        assert approved.json()["target"] == "live"
+        assert "stub" not in approved.json()
         again = await client.post(
             decision, json={"decision": "decline"}, headers=by["member"]
         )
@@ -524,7 +523,8 @@ async def test_the_policy_is_set_per_target_role_and_agent_key(library):
             )
         ).json()
         assert (reviewer["level"], reviewer["state"]) == ("reviewer", "waiting")
-        assert "No reviewer agent runs yet" in reviewer["stub"]
+        assert "A member must decide" in reviewer["note"]
+        assert reviewer["decided_by"] is None
 
         duplicate = await client.put(
             "/v1/component-policy",

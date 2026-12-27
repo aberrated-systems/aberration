@@ -1625,8 +1625,6 @@ class PromotionView(TypedDict):
     decided_by: str | None
     replay_id: str | None
     note: str | None
-    # What this step does not do yet, in plain words.
-    stub: NotRequired[str | None]
     created_at: str
     decided_at: str | None
 
