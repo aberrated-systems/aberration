@@ -293,6 +293,77 @@ async def test_saved_graph_and_replacement_are_checked_before_thawing(monkeypatc
     invalid = GraphRunReplay(graph=GRAPH | {"wires": []})
     with pytest.raises(DomainError, match="wires"):
         await service.replay_graph_run(access, "run", invalid)
+    renamed = GraphRunReplay(
+        graph=GRAPH
+        | {
+            "inputs": [{"id": "other", "reading": READING}],
+            "wires": [{"from": "other", "to": "score.x"}],
+        }
+    )
+    with pytest.raises(DomainError, match="Keep the original graph's input IDs"):
+        await service.replay_graph_run(access, "run", renamed)
     run.graph = {key: value for key, value in GRAPH.items() if key != "title"}
     with pytest.raises(DomainError, match="title"):
         await service.replay_graph_run(access, "run", GraphRunReplay())
+
+
+def test_cardless_release_node_keeps_downstream_per_feature_width_unknown():
+    scale = {
+        "version": "1",
+        "inputs": [{"name": "x", "shape": "per-feature", "type": "value"}],
+        "outputs": [{"name": "y", "shape": "per-feature", "type": "score"}],
+        "settings": [],
+    }
+    joint = {
+        "version": "1",
+        "inputs": [{"name": "s", "shape": "joint", "type": "score"}],
+        "outputs": [],
+        "settings": [],
+    }
+    doc = GRAPH | {
+        "inputs": [{"id": "power", "readings": [READING] * 2}],
+        "nodes": [
+            {"id": "rel", "component": "moving-mad@1", "digest": "sha256:" + "0" * 64},
+            {"id": "mid", "component": "scale@1", "digest": "sha256:" + "1" * 64},
+            {"id": "end", "component": "joint@1", "digest": "sha256:" + "2" * 64},
+        ],
+        "wires": [
+            {"from": "power", "to": "rel.x"},
+            {"from": "rel.y", "to": "mid.x"},
+            {"from": "mid.y", "to": "end.s"},
+        ],
+    }
+    # Without fabricating width 1 on mid.y, end.s sees an unknown outlet rather
+    # than a proven scalar, and mid.y is omitted from outlets.
+    from off_key_domain.services.components.graph_validation import _check_ports
+
+    outlets = {}
+    _check_ports("mid", scale, {"mid.x": "rel.y"}, outlets)
+    assert "mid.y" not in outlets
+    check_graph(doc, {"scale": scale, "joint": joint})
+
+
+async def test_resolve_graph_artifacts_filters_agent_visibility_in_sql():
+    from off_key_core.db.models import Agent
+
+    executed = []
+
+    async def fake_execute(stmt):
+        executed.append(str(stmt.compile(compile_kwargs={"literal_binds": True})))
+        return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    session = SimpleNamespace(execute=fake_execute)
+    service = ComponentLibrary(session, sandbox=AsyncMock())
+    doc = GRAPH | {
+        "nodes": [
+            {"id": "custom", "component": "my-rule@1", "digest": "sha256:" + "b" * 64}
+        ],
+        "wires": [{"from": "power", "to": "custom.x"}],
+    }
+    with pytest.raises(DomainError, match="No visible build"):
+        await service._resolve_graph_artifacts(Agent(id="agent-b"), doc)
+    assert len(executed) == 1
+    sql = executed[0]
+    assert "library_components.stage != 'draft'" in sql
+    assert "library_components.agent_id = 'agent-b'" in sql
+    assert "ORDER BY library_components.version DESC" in sql

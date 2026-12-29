@@ -69,7 +69,7 @@ from off_key_core.schemas.components import (
 )
 from off_key_core.utils.forecast_client import inference_router
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -586,16 +586,20 @@ class ComponentLibrary:
                     "at replay. The release includes no separate card."
                 )
                 continue
-            stmt = (
-                select(LibraryComponent)
-                .where(
-                    LibraryComponent.name == name,
-                    LibraryComponent.wasm_digest == digest,
-                    LibraryComponent.build_state == "built",
-                    LibraryComponent.wasm.is_not(None),
-                )
-                .limit(1)
+            stmt = select(LibraryComponent).where(
+                LibraryComponent.name == name,
+                LibraryComponent.wasm_digest == digest,
+                LibraryComponent.build_state == "built",
+                LibraryComponent.wasm.is_not(None),
             )
+            if isinstance(caller, Agent):
+                stmt = stmt.where(
+                    or_(
+                        LibraryComponent.stage != "draft",
+                        LibraryComponent.agent_id == caller.id,
+                    )
+                )
+            stmt = stmt.order_by(LibraryComponent.version.desc()).limit(1)
             row = (await self.session.execute(stmt)).scalar_one_or_none()
             if row is None or row.wasm is None or not visible(caller, row):
                 raise ValidationError(
@@ -711,11 +715,11 @@ class ComponentLibrary:
         run, snapshot = await self.require_graph_run(access, run_id)
         try:
             original = _GRAPH.validate_python(run.graph)
-            graph = request.graph or original
             if snapshot.bindings is not None:
-                check_bindings(graph, snapshot.bindings)
+                check_bindings(original, snapshot.bindings)
         except ValueError as exc:
             raise ValidationError(f"Invalid frozen graph or bindings. {exc}") from exc
+        graph = request.graph or original
         if list(input_widths(graph).items()) != list(input_widths(original).items()):
             raise ValidationError(
                 "Keep the original graph's input IDs, order and widths."

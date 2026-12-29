@@ -120,6 +120,7 @@ def _check_ports(
     node: str, card: dict[str, Any], feeds: dict[str, str], outlets: dict[str, _Outlet]
 ) -> None:
     instances = 1
+    unknown_width = False
     for port in card["inputs"]:
         target = f"{node}.{port['name']}"
         if target not in feeds:
@@ -132,6 +133,8 @@ def _check_ports(
                     f"graph.wires gives {node} widths {width} and {instances}."
                 )
             instances = max(instances, width)
+        elif port["shape"] != "joint":
+            unknown_width = True
     for port in card["outputs"]:
         ref = f"{node}.{port['name']}"
         joint = port["shape"] == "joint"
@@ -140,6 +143,8 @@ def _check_ports(
                 f"graph.wires cannot fan out {node} with joint output {ref}."
             )
         vector = joint and port["type"] == "features"
+        if unknown_width and not vector:
+            continue
         outlets[ref] = _Outlet(port["type"], None if vector else instances)
 
 
