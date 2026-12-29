@@ -1549,11 +1549,18 @@ async def test_graph_template_explains_which_ports_need_wires(
         missing = await client.call_tool("get_graph_template", args)
         built_rule["card"]["inputs"] = []
         empty = await client.call_tool("get_graph_template", args)
-        built_rule["card"]["inputs"] = [{"name": "flow", "type": "score"}]
+        built_rule["card"]["inputs"] = [{"name": "score", "type": "score"}]
         incompatible = await client.call_tool("get_graph_template", args)
+        built_rule["card"]["inputs"] = [{"name": "flow", "type": "value"}]
+        blank = await client.call_tool(
+            "get_graph_template",
+            {"component_id": built_rule["id"], "bindings": {"flow": "   "}},
+        )
     assert missing.is_error and "speed" in said(missing)
     assert empty.is_error and "no input" in said(empty)
     assert incompatible.is_error and "score" in said(incompatible)
+    assert "from another step" in said(incompatible)
+    assert blank.is_error
 
 
 @pytest.mark.asyncio
