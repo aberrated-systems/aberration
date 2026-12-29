@@ -17,6 +17,7 @@ from off_key_core.db.models import (
     MemberFavorite,
     MonitoringEvidence,
     MonitoringService,
+    MonitorReview,
 )
 from off_key_core.db.pipelines import (
     MonitorEventRecord,
@@ -181,6 +182,11 @@ class EndedMonitors:
         service_ids = [run.service_id for run in chain]
         run_ids = [run.id for run in chain]
         alarms, results = await self._counts(service_ids)
+        await self.session.execute(
+            delete(MonitorReview).where(
+                MonitorReview.shadow_monitor_id.in_(service_ids)
+            )
+        )
         await self.session.execute(
             delete(MonitoringEvidence).where(
                 MonitoringEvidence.service_id.in_(service_ids)

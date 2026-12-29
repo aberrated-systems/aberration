@@ -28,6 +28,7 @@ from off_key_core.db.models import (
     DojoSeries,
     GraphRun,
     GraphRunSnapshot,
+    MonitorReview,
     Telemetry,
     User,
 )
@@ -293,6 +294,17 @@ class DojoDatasets:
         )
         if other_run is not None:
             raise ForbiddenError("Another caller has saved a run on this dataset.")
+        review = await self.session.scalar(
+            select(MonitorReview.id)
+            .join(GraphRun, GraphRun.id == MonitorReview.selected_run_id)
+            .join(GraphRunSnapshot)
+            .where(GraphRunSnapshot.dataset_id == row.id)
+            .limit(1)
+        )
+        if review is not None:
+            raise ForbiddenError(
+                "A member must delete datasets used in monitor reviews."
+            )
 
     async def points(
         self, dataset_id: str, series_id: str, query: DatasetPointsQuery

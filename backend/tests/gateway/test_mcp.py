@@ -36,6 +36,9 @@ WITHOUT_THE_GRANT = [
     "get_graph_run",
     "get_graph_run_recording",
     "replay_graph_run",
+    "create_monitor_review",
+    "get_monitor_review",
+    "recommend_monitor_action",
     "delete_mine",
     "get_dataset",
     "get_dataset_values",
@@ -183,6 +186,8 @@ async def test_an_agent_finds_the_tools_its_key_allows(gateway, key):
     assert {tool.name for tool in granted if not tool.annotations.read_only_hint} == {
         "replay_graph",
         "replay_graph_run",
+        "create_monitor_review",
+        "recommend_monitor_action",
         "delete_mine",
         "propose_labels",
         "reply_to_conversation",

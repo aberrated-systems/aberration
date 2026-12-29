@@ -272,6 +272,10 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 | `GET` | `/components/graph-runs/{run_id}` | Reopen a [saved run](#saved-graph-runs) with its pinned graph, input identity, runtime and result | `run_id` from a graph replay |
 | `GET` | `/components/graph-runs/{run_id}/recording` | Read a time slice of the recorded ports | Optional `start_ms`, `end_ms`, repeated `ports` and `limit` |
 | `POST` | `/components/graph-runs/{run_id}/replay` | Create a run on the frozen inputs of an earlier run | Send `{}` to repeat the original or `{"graph": ...}` for a comparison |
+| `POST` | `/components/monitor-reviews` | Create a [monitor review](#monitor-reviews) with saved observations | Objective, constraints, protocol, two run IDs, shadow monitor and window, cases and recommendation |
+| `GET` | `/components/monitor-reviews/{review_id}` | Reopen the evidence, recommendations and decision | Review ID |
+| `POST` | `/components/monitor-reviews/{review_id}/recommendations` | Append a recommendation to an open review | `expected_revision`, `action`, `note` |
+| `POST` | `/components/monitor-reviews/{review_id}/decision` | Record a member decision and close the review | `expected_revision`, `version_digest`, `outcome`, `note` |
 | `GET` | `/components/graphs` | List saved workspace component graphs, newest updated first | — |
 | `POST` | `/components/graphs` | Save a component graph (`aberration.graph/1`) and optional canvas `layout` | Body: `name`, optional `description`, `graph`, optional `layout` |
 | `GET` | `/components/graphs/{graph_id}` | Read one saved component graph and layout | — |
@@ -489,9 +493,126 @@ when the original recording covers only a prefix.
   comparisons or saved graph cards read back from conversations. Hiding
   labels cannot retract information already delivered to a caller.
 - Deleting a Dojo dataset removes its snapshots, runs and recordings. A
-  key can delete only a dataset it created when every run belongs to it.
+  key can delete only a dataset it created when every run belongs to it
+  and no monitor review references it.
   History and inline CSV runs persist independently of telemetry retention.
   There is currently no automatic expiry for them.
+
+### Monitor reviews
+
+Share a single review ID with another authorized agent or operator. The
+review stands on its own after the conversation ends. It records what the
+reviewer wanted to detect, how they tested it, which observations support
+or challenge the selection, and what they recommend.
+
+#### Prepare the evidence
+
+1. Replay a pinned graph on reading history or a Dojo dataset with known
+   reading IDs. Use `replay_graph_run` to run a baseline on the same frozen
+   inputs. Two separate snapshots do not qualify even if their values match.
+   Inline CSV has no verified connection to live readings.
+2. Run the selected graph in shadow. The server checks its graph, ordered
+   reading IDs for each input, hold limit and fuel against the selected run.
+   These four fields determine `version_digest`. Changing any of them needs
+   a new comparison and review.
+3. Inspect the recordings and [shadow episodes](#comparing-alarm-episodes).
+   Give each case a `stance` of `for` or `against` the selection and explain
+   the finding. Cite exact Unix milliseconds. For `selected` and `baseline`,
+   choose one to four port names from that run. For `shadow`, omit ports and
+   cite a single observation in that millisecond. Include counterexamples
+   when you find them.
+
+For example, with the Python client and IDs from those steps, the following
+review asks for a second startup before drawing a conclusion. Substitute
+times and ports from the recordings.
+
+```python
+review = client.create_monitor_review(
+    {
+        "objective": "Detect loss of flow at constant pump speed.",
+        "constraints": ["Allow normal startup."],
+        "protocol": "Compare the flow rule with a fixed threshold and check startup in shadow.",
+        "selected_run_id": selected_id,
+        "baseline_run_id": baseline_id,
+        "shadow_monitor_id": shadow_id,
+        "shadow_start": "2026-02-01T00:00:00Z",
+        "shadow_end": "2026-02-01T00:10:00Z",
+        "cases": [
+            {
+                "source": "selected",
+                "stance": "for",
+                "time_ms": 1767225604000,
+                "ports": ["rule.fired"],
+                "finding": "The rule fired during the restriction.",
+            },
+            {
+                "source": "shadow",
+                "stance": "against",
+                "time_ms": 1769904001000,
+                "finding": "The monitor also fired at startup.",
+            },
+        ],
+        "recommendation": {"action": "request_data", "note": "Check another startup."},
+    }
+)
+```
+
+The service reads the cited values itself. It accepts up to 12 cases sharing
+a 48,000-byte budget. A missing observation or unknown port returns 422.
+The findings are the author's interpretation. The stored values and shadow
+decisions are the measurements another reviewer can check.
+
+The shadow report uses the run's warm-up and gap policy and the newest
+200,000 retained observations in the inclusive window. Check the requested
+bounds against the observed range, gaps, scored time and replay truncation.
+`complete` means all retained rows in that window fit, with no guarantee
+about rows already expired. Only the report and cited observations are
+copied. Other live evidence remains subject to retention.
+
+#### Continue the review
+
+Use `get_monitor_review` with the ID. Reopen `selected.run_id` and
+`baseline.run_id` with `get_graph_run` for their pinned graphs, full coverage
+and results. Use the same ID to add recommendations. Each one records its
+author and time and advances the revision. The original cases stay fixed.
+
+```python
+review = client.get_monitor_review(review_id)
+updated = client.recommend_monitor_action(
+    review_id,
+    {
+        "expected_revision": review["revision"],
+        "action": "propose_revision",
+        "note": "Gate the rule on steady speed and replay both startups.",
+    },
+)
+```
+
+The other actions are `request_data` and `request_approval`. An approval
+request needs at least one case, two successful runs with scored time and
+a complete shadow report with scored time. The operator judges whether
+that evidence is sufficient for the objective. Open a new review to use
+new evidence or after 20 recommendations.
+
+#### Record a decision
+
+Only a member with `manage_monitors` and, for Dojo runs, `use_dojo` can
+decide. The response lists `decision_member_permissions`. If a member
+requests approval, another member must decide. Agent keys and the hosted
+assistant can recommend actions. They have no decision tool.
+
+The member sends `approve` or `decline` and a note to `decide_monitor_review`,
+echoing the `expected_revision` and `version_digest` they inspected. Approval
+requires the latest recommendation to request it. A stale revision, a
+different digest or a closed review returns 409. Read the review again
+before reconsidering. The decision closes the record. Component promotion,
+authority to start monitors and starting the monitor remain separate.
+
+Every read and change checks access to both runs. When a dataset hides
+labels, only members can read its reviews because the notes may discuss
+labels. Routine telemetry expiry and deleting a conversation leave the
+review intact. Explicitly erasing an ended monitor's data or deleting its
+Dojo dataset removes the associated reviews.
 
 ### MCP server for agents
 
@@ -506,6 +627,7 @@ The gateway serves a stateless [Model Context Protocol](https://modelcontextprot
 | `get_component_template`, `write_component`, `replay_component`, `request_component_review` | Fetch the WIT/Rust template, compile a new component version in the sandbox, replay it to reach `tested`, and request `shadow` or `live` review | `GET /components/template`, `POST /components`, `POST /components/{id}/build`, `POST /components/{id}/replays`, `POST /components/{id}/reviews` |
 | `replay_graph` | Replays a pinned multi-node `aberration.graph/1` component graph over recorded telemetry or a Dojo dataset; with `faults`, injects labelled synthetic faults first and returns label matches, recall and detection delay | `POST /dojo/datasets/history`, `POST /dojo/datasets/{dataset_id}/faults`, `POST /components/replay-graph` |
 | `get_graph_run`, `get_graph_run_recording`, `replay_graph_run` | Reopen a [saved graph run](#saved-graph-runs), inspect ports and compare on the identical frozen inputs | `GET /components/graph-runs/{run_id}`, `GET /components/graph-runs/{run_id}/recording`, `POST /components/graph-runs/{run_id}/replay` |
+| `create_monitor_review`, `get_monitor_review`, `recommend_monitor_action` | Hand off a [monitor review](#monitor-reviews), inspect evidence and recommend an action | `POST /components/monitor-reviews`, `GET /components/monitor-reviews/{review_id}`, `POST /components/monitor-reviews/{review_id}/recommendations` |
 | `list_saved_graphs`, `get_saved_graph`, `save_graph` | List, read, create or update shared `aberration.graph/1` designs in the workspace | `GET /components/graphs`, `POST /components/graphs`, `GET /components/graphs/{graph_id}`, `PUT /components/graphs/{graph_id}` |
 | `get_dataset`, `get_dataset_values`, `profile_series`, `propose_labels`, `delete_mine` | Inspect Dojo datasets, read series points and profiles, propose rule- or interval-based labels, and clean up agent-created datasets | `GET` / `DELETE /dojo/datasets*`, `POST /dojo/datasets/{id}/pending-labels*` |
 | `list_monitors`, `get_monitor`, `get_monitor_alarms`, `find_alarms` | Inspects monitors and [compares alarm episodes](#comparing-alarm-episodes) across live and shadow monitors | `GET /monitors`, `GET /monitors/{monitor_id}`, `GET /monitors/{monitor_id}/alarms`, `POST /alarms/query` |

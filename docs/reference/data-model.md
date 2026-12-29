@@ -82,6 +82,7 @@ PostgreSQL and TimescaleDB tables, relationships and time-series storage rules b
 | `graph_run_snapshots` | `id` | Compressed input measurements and label intervals for [saved graph runs](backend-api.md#saved-graph-runs), plus bindings, tick limit, hold policy and the SHA-256 digest of the aligned CSV |
 | `graph_runs` | `id` | One execution with the pinned graph, library component IDs, runtime revision, host version, fuel budget, requester, recorded port names and result. A comparison names its parent in `source_run_id`. |
 | `graph_run_chunks` | `(run_id, end_ms)` | Up to 256 executed ticks of compressed port data in time order. The index lets a reader seek straight to the block containing or following a requested time. |
+| `monitor_reviews` | `id` | A [monitor review](backend-api.md#monitor-reviews) with its replay comparison, tested version digest, frozen shadow report, cited cases, recommendations and optional member decision. Each recommendation and decision advances the revision. |
 | `component_promotions` | `id` | Stage transitions: automatic `tested` promotion on passing replay, and `shadow` / `live` review requests (`waiting`, `approved`, `declined`) with requester, decider and notes |
 | `component_policy_rules` | `id` | Specificity-ranked promotion rules matching `(target, optional role, optional agent_id)` to approval level `ask`, `reviewer` or `automatic` |
 
@@ -92,6 +93,7 @@ PostgreSQL and TimescaleDB tables, relationships and time-series storage rules b
 - **Datasets:** deleting a `dojo_datasets` row cascades `dojo_dataset_series`, `dojo_dataset_labels` and `dojo_pending_labels`, and deletes `dojo_dataset_points` in the Dojo service (`dojo_dataset_points.series_id` omits a row-level foreign key to keep multi-million-row CSV imports fast).
 - **Components:** `library_components.parent_id` forms a version chain; `component_replays` and `component_promotions` cascade with their component version.
 - `graph_run_snapshots.dataset_id → dojo_datasets.id` when a dataset was used. `graph_runs.snapshot_id → graph_run_snapshots.id` and `graph_run_chunks.run_id → graph_runs.id`. Deleting a dataset cascades through all three tables. Comparisons share the original snapshot. Inline CSV and recorded history have independent snapshots.
+- `monitor_reviews.selected_run_id` and `baseline_run_id` reference `graph_runs.id`. Deleting either run deletes the review. The review keeps the shadow monitor ID independently of the active service and conversation. Routine evidence expiry preserves the report and cited observations. Erasing an ended monitor's data removes reviews for every run in its chain.
 
 ## Time-series details
 

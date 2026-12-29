@@ -35,6 +35,7 @@ RADAR_DENIED_TABLES = (
     "graph_runs",
     "hosted_agents",
     "ingest_tokens",
+    "monitor_reviews",
     "remembered_sessions",
     "revoked_access_tokens",
     "source_credentials",

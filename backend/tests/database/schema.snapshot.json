@@ -318,6 +318,16 @@
    "shadow BOOLEAN NOT NULL",
    "test_run_id TEXT"
   ],
+  "monitor_reviews": [
+   "PrimaryKeyConstraint(id)",
+   "baseline_run_id TEXT NOT NULL",
+   "decision JSONB",
+   "evidence JSONB NOT NULL",
+   "id TEXT NOT NULL",
+   "recommendations JSONB NOT NULL",
+   "selected_run_id TEXT NOT NULL",
+   "shadow_monitor_id TEXT NOT NULL"
+  ],
   "monitoring_evidence": [
    "CheckConstraint(ck_monitoring_evidence_strategy_payload)",
    "PrimaryKeyConstraint(service_id, timestamp, sequence_number)",

@@ -30,6 +30,7 @@ from off_key_core.db.models import (
     LibraryComponent,
     MemberRole,
     MonitoringEvidence,
+    MonitorReview,
     Telemetry,
     User,
 )
@@ -148,6 +149,7 @@ async def library(member_database, monkeypatch):
             GraphRunSnapshot,
             GraphRun,
             GraphRunChunk,
+            MonitorReview,
             ComponentPromotion,
             ComponentPolicyRule,
         ):
