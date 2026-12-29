@@ -1,0 +1,152 @@
+# Local cooling circuit
+
+Run from the root of a dedicated worktree. Use a fresh project with Docker
+Desktop, Compose, Python 3.14 and uv.
+
+On a **new** worktree, check the loopback ports in dev/local/run.py are free
+and follow the [local guide](local-deployment.md).
+Before running the test, run these steps once.
+
+```sh
+make local-init LOCAL_ARGS=--journey
+make local-up LOCAL_ARGS=--public-images
+make local-bootstrap-admin
+make test-agent-journey ARGS=--invite-operator
+make local-status
+make test-agent-journey
+```
+
+The runner accepts the setup invitation from local Mailpit and saves a random
+password in private local state. Leave that invitation to the runner. Open
+[Mailpit](http://127.0.0.1:8026) and use only the operator@example.com invitation
+to set your own local admin password. Open [Monitoring](http://127.0.0.1:5174)
+and select the relative monitor with the source name printed by the test.
+Use the report's UTC window. The API is at http://127.0.0.1:5174/api and MCP
+at http://127.0.0.1:5174/api/v1/mcp.
+
+Each run creates a source, recorded history, pinned graphs, a separate fault
+copy, a shadow monitor and a review. To vary the seed run
+`make test-agent-journey ARGS="--seed 101"`. Rebuild with local-up after
+changing an image. The developer build records the runtime revision from
+initialization. Keep it aligned with the runtime you build.
+
+The offline worker has no network or credentials. Its Docker seccomp and
+system path restrictions are relaxed to allow the runtime's Linux user and
+mount namespaces. It runs without capabilities as a separate user and only
+shares a socket with Core. Use this overlay only on a dedicated local stack.
+Participant images get no host mounts. Both scripted participants use separate
+proposal keys. The launcher can start only shadow monitors. The test revokes
+all three keys on exit. If forcibly interrupted, revoke remaining keys in
+Settings → Account → Agents using the setup member's access.
+
+## What counts
+
+Before publishing, the operator writes protocol.json under
+`dev/local/state/<project>/<source>/`. The chosen seed drives history and
+the next seed drives unseen traffic. Samples are a second apart. There is no
+hold or warm-up. Gaps over 1.5 seconds, unscored observations and missing
+sequence numbers break episodes. A scored second needs two adjacent scored
+endpoints. Three missing flow readings leave four seconds uncovered.
+Mode intervals include their start and exclude their end. An episode must
+begin inside an incident to detect it. The limit is six seconds, with zero
+false episodes during verified normal time, at least 90% coverage and 45
+scored seconds. A short window with no completed incident needs more data.
+A pass on these gates cannot establish a daily alarm rate. The reviewer
+can still ask for more evidence. Run the independent checks with
+`uv run --project backend --frozen python -m pytest -q dev/local/journey/test_fixture.py`.
+
+Read summary.md and report.json in the printed directory. Never share the
+state directory or the dotenv files. Inspect the record with
+`make test-agent-journey ARGS="--review REVIEW_ID"`. To close it, append
+`--decide` inside the quotes. Enter your member credentials at the local
+prompts, check revision and digest, then enter an outcome and note. Return
+cancels the decision. Approval requires a current request for approval.
+Closing a review never starts a monitor.
+
+## Separate Sol trial on Apple silicon
+
+Run the trial on a separate project with private .env.trial, volumes and
+ports offset by ten. The default dashboard is on port 5184. Skip to sign-in
+if the fixture and image are already prepared. For a fresh installation,
+place DESIGNER.md and REVIEWER.md in ~/Downloads/aberration-local-journey.
+Keep evaluation instructions and setup credentials out of both prompts.
+
+```sh
+LOCAL_MODEL_TRIAL=1 make local-init
+LOCAL_MODEL_TRIAL=1 make local-up LOCAL_ARGS=--public-images
+LOCAL_MODEL_TRIAL=1 make local-bootstrap-admin
+mkdir -p dev/local/state/sol
+(
+  cd dev/local/state/sol
+  npm pack --silent @openai/codex@0.167.0-linux-arm64
+  bin=package/vendor/aarch64-unknown-linux-musl/bin
+  tar -xzf openai-codex-0.167.0-linux-arm64.tgz --strip-components 4 "$bin/codex" "$bin/codex-code-mode-host"
+)
+docker build --build-context binary=dev/local/state/sol -t aberration-journey-sol:0.167.0 -f dev/local/journey/Sol.Dockerfile dev/local/journey
+make agent-trial ARGS=prepare
+make agent-trial ARGS=tools
+```
+
+The image uses the CLI and Code Mode host from the same pinned package.
+After an upgrade, repeat the extraction and image build, then run
+`make agent-trial ARGS=tools`. Existing login volumes keep their original
+configuration. The launcher enables the host on the command line for every
+participant session, including resumed sessions.
+
+The preflight checks the model, reasoning effort and exact role allowlist
+against the local Aberration MCP server. A second disposable client uses a
+dummy key, mock MCP server and mock model provider on the internal network.
+It calls `get_values` through Code Mode for both roles and `replay_graph_run`
+for the designer. It checks the arguments, returned results and tool names.
+Replay must be unavailable to the reviewer. Neither check contacts a model
+or creates a replay in Aberration.
+
+Participant sessions use only http://core:8000/v1/mcp with a role-specific
+bearer token. The read-only image contains the CLI, Code Mode host,
+configuration and CA bundle. Code Mode runs JavaScript in an isolated V8
+environment with access to the allowed tools.
+There is no shell, browser, simulator, host directory, previous project or
+other MCP server. Each role gets its own fresh login volume. Signed-in use
+adds outbound networking for ChatGPT. This is tool isolation, with no
+network destination allowlist. If the real client offers additional access,
+stop and mark any such run assisted.
+
+### Sign in and run one stage at a time
+
+1. Run `make agent-trial ARGS="login designer"`. Follow the device sign-in
+   in your own browser. Keep the code private. No model API key is used.
+   The following session commands use your signed-in ChatGPT allowance.
+2. Run `make agent-trial ARGS=designer`. It supplies only DESIGNER.md.
+   If asked about constraints, run `make agent-trial ARGS=protocol`.
+3. On a shadow request run `make agent-trial ARGS=shadow`. Enter the selected
+   and baseline IDs and compare every printed field with the request.
+   Continue only on an exact match and record the stated expected behavior.
+   The launcher requires original telemetry and a replay on the same frozen
+   inputs. It reopens both runs, checks coverage, policy and the tested
+   configuration, then starts only a shadow. Wait for the window to close.
+4. Run `make agent-trial ARGS=return-window`. This resumes the designer with
+   only the monitor ID and time bounds. Keep evaluation.json private.
+5. Run `make agent-trial ARGS="login reviewer"` and sign in separately.
+   Run `make agent-trial ARGS=reviewer` and enter only the review ID.
+   The new session receives REVIEWER.md with that substitution.
+6. Use `LOCAL_MODEL_TRIAL=1 make test-agent-journey ARGS="--review REVIEW_ID"`
+   to inspect the review separately. For a member login, use the same prefix
+   with `ARGS=--invite-operator` and open Mailpit on port 8036.
+
+## Stop safely
+
+Stop the specific shadow in Monitoring after inspection to release its RADAR
+slot. Ended monitors keep their evidence. To retire the trial run
+`make agent-trial ARGS=close` while it is up. This revokes all trial grants
+and logs out the separate clients. Their dedicated Docker volumes retain
+session records. The private *.login files identify those volumes if you
+want to remove just those after logout. Stop each project independently.
+
+```sh
+LOCAL_MODEL_TRIAL=1 make local-stop
+make local-stop
+```
+
+Stopping preserves the databases, private local state and broker history.
+Run the matching local-up to resume. Never reuse a previous model project
+for an independent trial.

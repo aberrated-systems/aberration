@@ -1,0 +1,36 @@
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
+project_doc_max_bytes = 0
+
+[features]
+shell_tool = false
+unified_exec = false
+shell_snapshot = false
+multi_agent = false
+computer_use = false
+browser_use = false
+browser_use_external = false
+in_app_browser = false
+image_generation = false
+view_image = false
+apps = false
+plugins = false
+hooks = false
+code_mode_host = true
+skill_search = false
+skill_mcp_dependency_install = false
+tool_suggest = false
+sleep_tool = false
+daemon_auto_start = false
+deferred_tool_world_state = false
+
+[mcp_servers.aberration]
+url = "http://core:8000/v1/mcp"
+bearer_token_env_var = "ABERRATION_KEY"
+required = true
+tool_timeout_sec = 120

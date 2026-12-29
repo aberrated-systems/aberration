@@ -31,6 +31,7 @@ nav = [
     { "Architecture" = "development/architecture.md" },
     { "Agent-first architecture" = "development/agent-architecture.md" },
     { "Agent implementation roadmap" = "development/agent-roadmap.md" },
+    { "Local cooling circuit" = "development/agent-journey.md" },
     { "Public agent benchmark" = "development/agent-benchmark.md" },
     { "Monitoring pipelines" = "development/monitoring-pipelines.md" },
     { "Monitoring workspace" = "development/system-explorer.md" },
