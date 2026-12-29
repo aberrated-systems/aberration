@@ -53,7 +53,7 @@ false episodes during verified normal time, at least 90% coverage and 45
 scored seconds. A short window with no completed incident needs more data.
 A pass on these gates cannot establish a daily alarm rate. The reviewer
 can still ask for more evidence. Run the independent checks with
-`uv run --project backend --frozen python -m pytest -q dev/local/journey/test_fixture.py`.
+`uv run --project backend --all-packages --frozen python -m pytest -q dev/local/journey/test_fixture.py`.
 
 Read summary.md and report.json in the printed directory. Never share the
 state directory or the dotenv files. Inspect the record with

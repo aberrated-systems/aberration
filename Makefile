@@ -35,6 +35,6 @@ local-bootstrap-admin:
 JOURNEY_UV := $(or $(wildcard dev/local/state/tools/bin/uv),uv)
 .PHONY: test-agent-journey agent-trial
 test-agent-journey:
-	$(JOURNEY_UV) run --project backend --frozen python -m dev.local.journey $(ARGS)
+	$(JOURNEY_UV) run --project backend --all-packages --frozen python -m dev.local.journey $(ARGS)
 agent-trial:
-	LOCAL_MODEL_TRIAL=1 $(JOURNEY_UV) run --project backend --frozen python -m dev.local.journey.trial $(ARGS)
+	LOCAL_MODEL_TRIAL=1 $(JOURNEY_UV) run --project backend --all-packages --frozen python -m dev.local.journey.trial $(ARGS)

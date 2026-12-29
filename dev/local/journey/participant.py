@@ -42,12 +42,13 @@ def inspect_runs(first, second):
 
 
 def launch_request(run):
+    title = (run["graph"].get("title") or "").strip()[:120] or "cooling-shadow"
     return {
         "graph": run["graph"],
         "bindings": run["bindings"],
         "fuel": run["fuel"],
         "max_stale_ms": run["result"]["coverage"]["max_stale_ms"],
-        "display_name": run["graph"]["title"],
+        "display_name": title,
         "shadow": True,
     }
 
