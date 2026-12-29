@@ -80,6 +80,7 @@ def evidence(sequence_number: int, **overrides):
         "detector_inputs": None,
         "forecasts": None,
         "threshold": 100.0,
+        "scorable": True,
         "alarm": False,
         "muted": False,
         "created": NOW + timedelta(milliseconds=1),
@@ -281,6 +282,7 @@ async def test_chart_evidence_of_a_device_covers_its_readings_by_catalogue_id():
         "detector_inputs": [],
         "forecasts": [],
         "threshold": 100.0,
+        "scorable": True,
         "alarm": False,
         "muted": False,
         "created": NOW + timedelta(milliseconds=1),
@@ -348,6 +350,7 @@ def test_chart_evidence_contract_requires_exact_input_timestamps():
         "reading_ids": ["flow"],
         "strategy": "static_baseline",
         "threshold": 100.0,
+        "scorable": True,
         "alarm": False,
         "created": NOW,
     }

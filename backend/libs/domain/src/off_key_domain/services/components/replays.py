@@ -8,10 +8,20 @@ is the component's output, so text is cut short and numbers are checked.
 
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
-from off_key_core.components.events import terminal_events, wired_sources
+from off_key_core.components.events import (
+    missing_inputs,
+    terminal_events,
+    wired_sources,
+)
+from off_key_core.schemas.alarm_review import AlarmPolicy
+from off_key_core.schemas.components import ReplayWindow
+
+from ..alarm_review import AlarmReviewer
 
 BUCKETS = 300
 MAX_FIRED = 200
@@ -27,17 +37,19 @@ def readings_csv(
     columns: Mapping[str, list[tuple[int, float]]],
     *,
     max_stale_ms: int | None = None,
+    row_times: Sequence[int] | None = None,
 ) -> tuple[str, list[int]]:
     """A CSV with a row per time any input has a value; an empty cell is none.
 
     ``columns`` holds each port's (milliseconds, value) pairs. When
     ``max_stale_ms`` is given, each port holds its latest fresh value across
     ticks until it is older than ``max_stale_ms`` milliseconds. Returns the
-    CSV and the tick times in order.
+    CSV and the tick times in order. Explicit row_times preserve inline
+    ticks with every cell empty.
     """
     if max_stale_ms is not None and max_stale_ms < 0:
         raise ValueError("max_stale_ms must be zero or positive")
-    by_time: dict[int, dict[str, float]] = {}
+    by_time: dict[int, dict[str, float]] = {t: {} for t in row_times or ()}
     for port in ports:
         for time, value in columns[port]:
             by_time.setdefault(time, {})[port] = value
@@ -207,39 +219,50 @@ def summarize(
     }
 
 
+def replay_window(start_ms: int, end_ms: int) -> ReplayWindow:
+    return ReplayWindow(
+        start=datetime.fromtimestamp(start_ms / 1000, UTC),
+        end=datetime.fromtimestamp(end_ms / 1000, UTC),
+    )
+
+
 def _evaluate_labels(
-    fired_times: Sequence[int], labels: Sequence[tuple[int, int]]
+    scored: Sequence[int],
+    fired_times: Sequence[int],
+    labels: Sequence[tuple[int, int]],
 ) -> dict[str, Any]:
     caught = 0
     delays: list[float] = []
-    matched_times: set[int] = set()
-    for start_ms, end_ms in labels:
-        hits = [t for t in fired_times if start_ms <= t <= end_ms]
-        if hits:
+    excluded = []
+    matched_firings = 0
+    matched_until = 0
+    for start_ms, end_ms in sorted(labels):
+        tick = bisect_left(scored, start_ms)
+        if tick == len(scored) or scored[tick] > end_ms:
+            excluded.append(replay_window(start_ms, end_ms))
+            continue
+        first = bisect_left(fired_times, start_ms)
+        after = bisect_right(fired_times, end_ms)
+        if first < after:
             caught += 1
-            delays.append(round((hits[0] - start_ms) / 1000.0, 3))
-            matched_times.update(hits)
-    total = len(labels)
-    false_firings = sum(1 for t in fired_times if t not in matched_times)
-    true_firings = len(fired_times) - false_firings
+            delays.append(round((fired_times[first] - start_ms) / 1000.0, 3))
+            matched_firings += max(0, after - max(matched_until, first))
+            matched_until = max(matched_until, after)
+    total = len(labels) - len(excluded)
     return {
         "total_labels": total,
+        "excluded_labels": excluded,
         "caught": caught,
         "missed": total - caught,
-        "false_firings": false_firings,
+        "unmatched_firings": len(fired_times) - matched_firings,
         "detection_delays_seconds": delays,
-        "precision": round(true_firings / len(fired_times), 4) if fired_times else None,
+        "precision": 1.0
+        if fired_times and matched_firings == len(fired_times)
+        else None,
+        "labelled_firing_fraction": round(matched_firings / len(fired_times), 4)
+        if fired_times
+        else None,
         "recall": round(caught / total, 4) if total else None,
-    }
-
-
-def _event_ports(header: Mapping[str, Any]) -> set[str]:
-    return {
-        port["id"]
-        for port in header.get("ports") or ()
-        if isinstance(port, Mapping)
-        and port.get("type") in EVENTS
-        and isinstance(port.get("id"), str)
     }
 
 
@@ -365,18 +388,41 @@ def _stopped_failure(stop: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _event_ports(header: Mapping[str, Any]) -> set[str]:
+    return {
+        port["id"]
+        for port in header.get("ports") or ()
+        if isinstance(port, Mapping)
+        and port.get("type") in EVENTS
+        and isinstance(port.get("id"), str)
+    }
+
+
+def input_columns(input_id: str, width: int) -> list[str]:
+    return [input_id] if width == 1 else [f"{input_id}[{i}]" for i in range(width)]
+
+
 def summarize_graph(
     lines: Sequence[Mapping[str, Any]],
     *,
     labels: Sequence[tuple[int, int]] | None = None,
     graph: Mapping[str, Any] | None = None,
     bindings: Mapping[str, Sequence[str]] | None = None,
+    alarm_policy: AlarmPolicy | None = None,
 ) -> dict[str, Any]:
     """Summarize `aberration-host record` JSONL lines and optional label intervals."""
+    review = AlarmReviewer(alarm_policy or AlarmPolicy())
     wired = wired_sources(graph or {})
     event_ports: set[str] | None = None
+    fired_count = 0
     node_targets = _node_input_targets(graph, bindings)
-    ticks = 0
+    inputs = {
+        key: input_columns(key, len(targets))
+        for key, targets in _input_targets(graph or {}, None).items()
+    }
+    missing = {column: 0 for columns in inputs.values() for column in columns}
+    executed: list[int] = []
+    scored: list[int] = []
     fired: list[dict[str, Any]] = []
     fired_times: list[int] = []
     stopped_failure: dict[str, Any] | None = None
@@ -387,32 +433,53 @@ def summarize_graph(
         if line.get("format") == "aberration.recording/1":
             event_ports = _event_ports(line) if "ports" in line else None
             continue
-        if isinstance(line.get("stopped"), Mapping):
-            stopped_failure = _stopped_failure(line["stopped"])
+        stop = line.get("failure") or line.get("stopped")
+        if isinstance(stop, Mapping):
+            stopped_failure = _stopped_failure(stop)
             continue
         time = line.get("time")
         ports = line.get("ports")
         if not isinstance(time, int) or not isinstance(ports, Mapping):
             continue
-        ticks += 1
+        executed.append(time)
+        absent = list(missing_inputs(ports, inputs))
+        for column in absent:
+            missing[column] += 1
         tick_attr = _extract_tick_attributions(line.get("attributions"), node_targets)
         if tick_attr is not None and (peak_score is None or tick_attr[0] > peak_score):
             peak_score, peak_attributions = tick_attr
-        for event in terminal_events(
-            ports, wired_sources=wired, event_ports=event_ports
-        ):
-            fired_times.append(time)
-            if len(fired) < MAX_FIRED:
-                event["reason"] = event["reason"][:MAX_REASON]
-                if tick_attr is not None:
-                    event["attributions"] = tick_attr[1]
-                fired.append({"time": time, **event})
+        events = terminal_events(ports, wired_sources=wired, event_ports=event_ports)
+        eligible = review.add(
+            time=time,
+            sequence=len(executed),
+            scorable=not absent,
+            fired=bool(events),
+            score=max((abs(event["strength"]) for event in events), default=None),
+            attributions=tick_attr[1] if tick_attr else None,
+        )
+        if eligible:
+            scored.append(time)
+            fired_times.extend([time] * len(events))
+        fired_count += len(events)
+        for event in events[: MAX_FIRED - len(fired)]:
+            event["reason"] = event["reason"][:MAX_REASON]
+            if tick_attr is not None:
+                event["attributions"] = tick_attr[1]
+            fired.append({"time": time, **event})
 
     return {
-        "ticks": ticks,
+        "alarms": review.result(),
+        "ticks": len(executed),
+        "executed": replay_window(executed[0], executed[-1]) if executed else None,
+        "scored": replay_window(scored[0], scored[-1]) if scored else None,
+        "scored_ticks": len(scored),
+        "scored_firings": len(fired_times),
+        "missing_ticks": missing,
         "fired": fired,
-        "fired_count": len(fired_times),
+        "fired_count": fired_count,
         "stopped": stopped_failure,
-        "label_evaluation": _evaluate_labels(fired_times, labels) if labels else None,
+        "label_evaluation": _evaluate_labels(scored, fired_times, labels)
+        if labels
+        else None,
         "peak_attributions": peak_attributions,
     }

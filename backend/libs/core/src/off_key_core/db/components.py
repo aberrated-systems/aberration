@@ -117,6 +117,56 @@ class ComponentReplay(Base):
     )
 
 
+class GraphRunSnapshot(Base):
+    """The selected measurements and label intervals shared by a family of runs."""
+
+    __tablename__ = "graph_run_snapshots"
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    dataset_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("dojo_datasets.id", ondelete="CASCADE"), index=True
+    )
+    bindings: Mapped[Any | None] = mapped_column(document())
+    tick_limit: Mapped[int] = mapped_column(Integer)
+    max_stale_ms: Mapped[int | None] = mapped_column(Integer)
+    inputs_digest: Mapped[str] = mapped_column(Text)
+    inputs: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+
+
+class GraphRun(Base):
+    """One graph execution on an immutable input snapshot."""
+
+    __tablename__ = "graph_runs"
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("graph_run_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    source_run_id: Mapped[str | None] = mapped_column(Text)
+    requested_by_agent_id: Mapped[int | None] = mapped_column(Integer)
+    graph: Mapped[Any] = mapped_column(document())
+    component_ids: Mapped[Any] = mapped_column(document())
+    runtime_revision: Mapped[str] = mapped_column(Text)
+    host_version: Mapped[str | None] = mapped_column(Text)
+    fuel: Mapped[int] = mapped_column(Integer)
+    ports: Mapped[Any] = mapped_column(document())
+    result: Mapped[Any] = mapped_column(document())
+    requested_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class GraphRunChunk(Base):
+    """A time-indexed block of the port recording, inclusive at both ends."""
+
+    __tablename__ = "graph_run_chunks"
+    run_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("graph_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    end_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    start_ms: Mapped[int] = mapped_column(BigInteger)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class ComponentPromotion(Base):
     """A move of a version to a later stage: asked for, and how it was decided."""
 

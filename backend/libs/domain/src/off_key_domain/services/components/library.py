@@ -22,23 +22,29 @@ from off_key_core.components import (
 )
 from off_key_core.components.artifacts import artifact_digest, released_artifact
 from off_key_core.config.components import get_component_settings
-from off_key_core.db.dojo import DojoDataset, DojoLabel, DojoPoint, DojoSeries
 from off_key_core.db.models import (
     Agent,
     ComponentPolicyRule,
     ComponentPromotion,
     ComponentReplay,
     DesignConversation,
+    GraphRun,
+    GraphRunSnapshot,
     LibraryComponent,
     Telemetry,
     User,
 )
+from off_key_core.schemas.alarm_review import AlarmPolicy
 from off_key_core.schemas.components import (
     BuildView,
     ComponentDraft,
     ComponentTemplate,
+    GraphRecordingPage,
+    GraphRecordingQuery,
     GraphReplayCreate,
     GraphReplayView,
+    GraphRunReplay,
+    GraphRunView,
     LibraryComponentSummary,
     LibraryComponentView,
     PolicyRule,
@@ -53,21 +59,22 @@ from off_key_core.schemas.components import (
     VersionRef,
 )
 from off_key_core.utils.forecast_client import inference_router
-from off_key_core.utils.timestamps import as_utc
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ...errors import ConflictError, NotFoundError, ValidationError
+from ..alarm_review import per_day
+from . import graph_runs
 from .experiments import replay_manifest
+from .graph_inputs import GraphInputs, history_query, load_graph_inputs
 from .monitors import (
     _graph_inputs,
-    _validate_graph_inputs,
     ensure_remote_models,
     required_artifacts,
     resolve_inference_urls,
 )
-from .replay_limits import validate_dataset_replay
 from .replays import (
     PORT_NAME,
     failure,
@@ -81,8 +88,7 @@ from .sandbox import Sandbox, get_sandbox
 from .source_check import problems
 
 FUEL = 10_000_000
-EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-MILLISECOND = timedelta(milliseconds=1)
+
 DEFAULT_LEVEL = "ask"
 NUMERIC_INPUTS = {"value", "features", "score", "p-value"}
 LISTED = 200
@@ -121,10 +127,6 @@ request_component_review hands it to the promotion policy."""
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-def _dataset_millis(timestamp: datetime) -> int:
-    return (as_utc(timestamp) - EPOCH) // MILLISECOND
 
 
 def version_string(version: int) -> str:
@@ -423,13 +425,7 @@ class ComponentLibrary:
         self, reading_id: str, start: datetime, end: datetime, limit: int
     ) -> list[tuple[int, float]]:
         rows = await self.session.execute(
-            select(Telemetry.timestamp, Telemetry.value)
-            .where(
-                Telemetry.reading_id == reading_id,
-                Telemetry.timestamp >= start,
-                Telemetry.timestamp <= end,
-                Telemetry.value.is_not(None),
-            )
+            history_query(reading_id, start, end)
             .order_by(Telemetry.timestamp.desc())
             .limit(limit)
         )
@@ -563,10 +559,11 @@ class ComponentLibrary:
 
     async def _resolve_graph_artifacts(
         self, caller: User | Agent, graph: dict[str, Any]
-    ) -> dict[str, bytes]:
+    ) -> tuple[dict[str, bytes], list[str]]:
         needed = required_artifacts(graph)
         fallback_dir = get_component_settings().COMPONENT_LIBRARY_DIR
         artifacts: dict[str, bytes] = {}
+        component_ids = []
         for name, digest in needed.items():
             local = released_artifact(fallback_dir, name, digest)
             if local is not None:
@@ -583,214 +580,132 @@ class ComponentLibrary:
                 .limit(1)
             )
             row = (await self.session.execute(stmt)).scalar_one_or_none()
-            if (
-                row is None
-                or row.wasm is None
-                or (
-                    isinstance(caller, Agent)
-                    and row.stage == "draft"
-                    and row.agent_id != caller.id
-                )
-            ):
+            if row is None or row.wasm is None or not visible(caller, row):
                 raise ValidationError(
                     f"Component {name!r} ({digest}) is not built or not visible to you."
                 )
             if artifact_digest(row.wasm) != digest:
                 raise ValidationError(f"Component {name!r} digest mismatch.")
             artifacts[name] = row.wasm
-        return artifacts
-
-    async def _dataset_series_values(
-        self, series_id: str, limit: int
-    ) -> list[tuple[int, float]]:
-        rows = await self.session.execute(
-            select(DojoPoint.timestamp, DojoPoint.value)
-            .where(DojoPoint.series_id == series_id)
-            .order_by(DojoPoint.timestamp.desc())
-            .limit(limit)
-        )
-        return [
-            (_dataset_millis(timestamp), float(value))
-            for timestamp, value in reversed(rows.all())
-            if value is not None and math.isfinite(value)
-        ]
-
-    async def _load_dataset_columns(
-        self,
-        caller: User | Agent,
-        dataset_id: str,
-        column_specs: list[tuple[str, str]],
-        budget: int,
-    ) -> tuple[dict[str, list[tuple[int, float]]], list[tuple[int, int]] | None]:
-        dataset = await self.session.get(DojoDataset, dataset_id)
-        if dataset is None:
-            raise NotFoundError(f"No Dojo dataset {dataset_id}")
-        series_rows = (
-            (
-                await self.session.execute(
-                    select(DojoSeries).where(DojoSeries.dataset_id == dataset.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        by_ref: dict[str, DojoSeries] = {}
-        for series in series_rows:
-            by_ref[series.id] = series
-            by_ref[series.name] = series
-            if series.reading_id:
-                by_ref[series.reading_id] = series
-        columns: dict[str, list[tuple[int, float]]] = {}
-        remaining = budget
-        for col_name, ref in column_specs:
-            matched = by_ref.get(ref)
-            if matched is None:
-                raise ValidationError(
-                    f"Dataset {dataset.id} has no series matching {ref!r}."
-                )
-            values = await self._dataset_series_values(matched.id, remaining + 1)
-            if len(values) > remaining:
-                raise ValidationError(
-                    f"The bound series exceed the replay limit of {budget:,} values. "
-                    "Choose a smaller dataset or bind fewer readings."
-                )
-            remaining -= len(values)
-            columns[col_name] = values
-            if not values:
-                raise ValidationError(
-                    f"Series {matched.name!r} in dataset {dataset.id} has no values."
-                )
-        source_meta = dataset.source if isinstance(dataset.source, dict) else {}
-        if bool(source_meta.get("labels_hidden")) and isinstance(caller, Agent):
-            return columns, None
-        labels = (
-            (
-                await self.session.execute(
-                    select(DojoLabel)
-                    .where(DojoLabel.dataset_id == dataset.id)
-                    .order_by(DojoLabel.start_at.asc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-        intervals = [
-            (_dataset_millis(label.start_at), _dataset_millis(label.end_at))
-            for label in labels
-        ]
-        return columns, intervals or None
-
-    async def _load_history_columns(
-        self,
-        column_specs: list[tuple[str, str]],
-        start: datetime,
-        end: datetime,
-        days: int,
-        each: int,
-    ) -> dict[str, list[tuple[int, float]]]:
-        columns: dict[str, list[tuple[int, float]]] = {}
-        for col_name, reading_id in column_specs:
-            columns[col_name] = await self._values(reading_id, start, end, each)
-            if not columns[col_name]:
-                raise ValidationError(
-                    f"{reading_id} has no recorded numbers in the last {days} days."
-                )
-        return columns
-
-    @staticmethod
-    def _parse_inline_readings_csv(
-        raw_csv: str,
-        expected_inputs: list[tuple[str, int]],
-        max_ticks: int,
-    ) -> tuple[str, list[int]]:
-        expected_cols = [
-            input_id if width == 1 else f"{input_id}[{idx}]"
-            for input_id, width in expected_inputs
-            for idx in range(width)
-        ]
-        lines = [line.strip() for line in raw_csv.splitlines() if line.strip()]
-        if len(lines) < 2:
-            raise ValidationError(
-                "readings_csv must include a header row and at least one data row."
-            )
-        header = [cell.strip() for cell in lines[0].split(",")]
-        expected_header = ["time", *expected_cols]
-        if header != expected_header:
-            raise ValidationError(
-                "readings_csv header must match graph inputs exactly: expected "
-                f"{','.join(expected_header)}"
-            )
-        data_rows = lines[1:]
-        if len(data_rows) > max_ticks:
-            raise ValidationError(
-                f"readings_csv has {len(data_rows)} ticks; maximum is {max_ticks}."
-            )
-        times: list[int] = []
-        for idx, row in enumerate(data_rows, start=2):
-            parts = row.split(",")
-            if len(parts) != len(expected_header):
-                raise ValidationError(
-                    f"readings_csv row {idx} has {len(parts)} columns, "
-                    f"expected {len(expected_header)}."
-                )
-            try:
-                times.append(int(parts[0]))
-            except ValueError as exc:
-                raise ValidationError(
-                    f"readings_csv row {idx} has invalid integer millisecond time."
-                ) from exc
-        return "\n".join([",".join(expected_header), *data_rows]) + "\n", times
+            component_ids.append(row.id)
+        return artifacts, component_ids
 
     async def replay_graph(
-        self, caller: User | Agent, request: GraphReplayCreate
+        self, access: graph_runs.GraphRunAccess, request: GraphReplayCreate
     ) -> GraphReplayView:
         """Replay a pinned `aberration.graph/1` on history, a dataset, or inline CSV."""
+        access.check_dataset(request.dataset_id)
         max_ticks = get_component_settings().COMPONENT_REPLAY_TICKS
-        end = _now()
-        start = end - timedelta(days=request.days)
-        label_intervals: list[tuple[int, int]] | None = None
+        inputs = await load_graph_inputs(self.session, request, max_ticks, _now())
+        if request.dataset_id:
+            inputs.validate_dataset(request.graph)
+        csv, times = inputs.csv(request.max_stale_ms)
+        snapshot = graph_runs.freeze_inputs(
+            inputs,
+            csv,
+            request.dataset_id,
+            request.bindings,
+            max_ticks,
+            request.max_stale_ms,
+        )
+        return await self._execute_graph(
+            access.caller,
+            request.graph,
+            snapshot,
+            inputs,
+            csv,
+            times,
+            alarm_policy=request.alarm_policy,
+            include_recording=request.include_recording,
+        )
 
-        if request.readings_csv is not None:
-            if request.dataset_id is not None:
-                raise ValidationError(
-                    "Pass either readings_csv or dataset_id, not both."
-                )
-            expected_inputs = _graph_inputs(request.graph)
-            artifacts = await self._resolve_graph_artifacts(caller, request.graph)
-            csv, times = self._parse_inline_readings_csv(
-                request.readings_csv, expected_inputs, max_ticks
+    async def _graph_run(
+        self, access: graph_runs.GraphRunAccess, run_id: str
+    ) -> tuple[GraphRun, GraphRunSnapshot]:
+        row = (
+            await self.session.execute(
+                select(GraphRun, GraphRunSnapshot)
+                .join(GraphRunSnapshot)
+                .where(GraphRun.id == run_id)
             )
-        else:
-            if not request.bindings:
-                raise ValidationError(
-                    "Provide reading bindings or inline readings_csv to replay."
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"No graph run {run_id}")
+        run, snapshot = row
+        access.check_dataset(snapshot.dataset_id)
+        caller = access.caller
+        if isinstance(caller, Agent) and run.component_ids:
+            versions = (
+                await self.session.scalars(
+                    select(LibraryComponent)
+                    .options(
+                        load_only(
+                            LibraryComponent.id,
+                            LibraryComponent.stage,
+                            LibraryComponent.agent_id,
+                        )
+                    )
+                    .where(LibraryComponent.id.in_(run.component_ids))
                 )
-            expected_inputs = _validate_graph_inputs(request.graph, request.bindings)
-            artifacts = await self._resolve_graph_artifacts(caller, request.graph)
-            column_specs = [
-                (input_id if width == 1 else f"{input_id}[{idx}]", ref)
-                for input_id, width in expected_inputs
-                for idx, ref in enumerate(request.bindings[input_id])
-            ]
-            if request.dataset_id is not None:
-                columns, label_intervals = await self._load_dataset_columns(
-                    caller, request.dataset_id, column_specs, max_ticks
-                )
-                validate_dataset_replay(request.graph, expected_inputs, columns)
-            else:
-                each = max(max_ticks // max(len(column_specs), 1), 1)
-                columns = await self._load_history_columns(
-                    column_specs, start, end, request.days, each
-                )
-            csv, times = readings_csv(
-                [col_name for col_name, _ in column_specs],
-                columns,
-                max_stale_ms=request.max_stale_ms,
-            )
+            ).all()
+            if len(versions) != len(run.component_ids) or any(
+                not visible(caller, version) for version in versions
+            ):
+                raise NotFoundError(f"No graph run {run_id}")
+        return run, snapshot
 
+    async def graph_run(
+        self, access: graph_runs.GraphRunAccess, run_id: str
+    ) -> GraphRunView:
+        run, snapshot = await self._graph_run(access, run_id)
+        return await graph_runs.run_view(self.session, access.caller, run, snapshot)
+
+    async def graph_recording(
+        self, access: graph_runs.GraphRunAccess, run_id: str, query: GraphRecordingQuery
+    ) -> GraphRecordingPage:
+        run, _ = await self._graph_run(access, run_id)
+        return await graph_runs.read_recording(self.session, run, query)
+
+    async def replay_graph_run(
+        self, access: graph_runs.GraphRunAccess, run_id: str, request: GraphRunReplay
+    ) -> GraphReplayView:
+        run, snapshot = await self._graph_run(access, run_id)
+        graph = run.graph if request.graph is None else request.graph
+        if _graph_inputs(graph) != _graph_inputs(run.graph):
+            raise ValidationError(
+                "Keep the original graph's input IDs, order and widths."
+            )
+        inputs, csv, times = await graph_runs.thaw_inputs(self.session, snapshot)
+        if snapshot.dataset_id:
+            inputs.validate_dataset(graph)
+        return await self._execute_graph(
+            access.caller,
+            graph,
+            snapshot,
+            inputs,
+            csv,
+            times,
+            source_run_id=run.id,
+            alarm_policy=AlarmPolicy.model_validate(run.result["alarms"]["policy"]),
+        )
+
+    async def _execute_graph(
+        self,
+        caller: User | Agent,
+        graph: dict[str, Any],
+        snapshot: GraphRunSnapshot,
+        inputs: GraphInputs,
+        csv: str,
+        times: list[int],
+        *,
+        alarm_policy: AlarmPolicy,
+        source_run_id: str | None = None,
+        include_recording: bool = False,
+    ) -> GraphReplayView:
+        artifacts, component_ids = await self._resolve_graph_artifacts(caller, graph)
         model_revisions: dict[str, str | None] = {}
         host_call_handler = None
-        if graph_uses_remote_models(request.graph):
+        if graph_uses_remote_models(graph):
             primary_url, gpu_url = resolve_inference_urls()
             if not primary_url and not gpu_url:
                 raise ValidationError(
@@ -798,7 +713,7 @@ class ComponentLibrary:
                     "(or GPU_INFERENCE_API_URL) is not configured."
                 )
             await ensure_remote_models(
-                request.graph, primary_url, gpu_url=gpu_url, fail_if_pending=True
+                graph, primary_url, gpu_url=gpu_url, fail_if_pending=True
             )
             client = inference_router(url=primary_url, gpu_url=gpu_url)
             host_call_handler = lambda msg: handle_host_call(  # noqa: E731
@@ -806,7 +721,7 @@ class ComponentLibrary:
             )
         await self.session.commit()
         ran = await self.sandbox.replay_graph(
-            request.graph,
+            graph,
             artifacts,
             csv,
             FUEL,
@@ -815,50 +730,73 @@ class ComponentLibrary:
         failed = graph_failure(ran.lines, times, ran.failure)
         labels = [
             (start_ms, end_ms)
-            for start_ms, end_ms in label_intervals or ()
+            for start_ms, end_ms in inputs.labels or ()
             if times and start_ms <= times[-1] and end_ms >= times[0]
         ]
         summary = summarize_graph(
             ran.lines,
-            labels=labels if failed is None else None,
-            graph=request.graph,
-            bindings=request.bindings,
+            labels=labels,
+            graph=graph,
+            bindings=snapshot.bindings,
+            alarm_policy=alarm_policy,
         )
         failed = summary["stopped"] or failed
         ticks = summary["ticks"]
         passed = failed is None and ticks == len(times) and bool(times)
-        actual_start = datetime.fromtimestamp(times[0] / 1000, UTC) if times else start
-        actual_end = datetime.fromtimestamp(times[-1] / 1000, UTC) if times else end
-        span_days = max((actual_end - actual_start).total_seconds() / 86400.0, 0.0)
+        coverage = inputs.coverage(
+            summary, len(times), snapshot.tick_limit, snapshot.max_stale_ms
+        )
         recording_ndjson = (
             "\n".join(json.dumps(line, separators=(",", ":")) for line in ran.lines)
-            if request.include_recording and ran.lines
+            if include_recording and ran.lines
             else None
         )
-        return GraphReplayView.model_validate(
+        result = GraphReplayView.model_validate(
             {
+                "run_id": str(uuid4()),
                 "ticks": ticks,
                 "passed": passed,
                 "failure": failed,
                 "fired_count": summary["fired_count"],
-                "fired_per_day": (
-                    round(summary["fired_count"] / span_days, 3)
-                    if passed and span_days > 0
-                    else None
-                ),
+                "alarms": summary["alarms"],
+                "fired_per_day": per_day(
+                    coverage.scored_firings, summary["alarms"].evaluated_seconds
+                )
+                if passed
+                else None,
                 "fired": summary["fired"],
-                "dataset_id": request.dataset_id,
-                "start": actual_start,
-                "end": actual_end,
+                "dataset_id": snapshot.dataset_id,
+                "start": datetime.fromtimestamp(times[0] / 1000, UTC),
+                "end": datetime.fromtimestamp(times[-1] / 1000, UTC),
                 "seconds": round(ran.seconds, 3),
+                "coverage": coverage,
                 "label_evaluation": summary["label_evaluation"] if passed else None,
                 "peak_attributions": summary["peak_attributions"],
                 "recording": recording_ndjson,
                 "manifest": replay_manifest(
-                    request, csv, ran.lines, labels, model_revisions, FUEL
+                    graph,
+                    snapshot,
+                    inputs.inline_times is not None,
+                    ran.lines,
+                    labels,
+                    model_revisions,
+                    FUEL,
                 ),
             }
         )
+        await graph_runs.save_run(
+            self.session,
+            snapshot,
+            result,
+            ran.lines,
+            source_run_id=source_run_id,
+            graph=graph,
+            component_ids=component_ids,
+            requested_by=_author(caller)[2],
+            agent_id=caller.id if isinstance(caller, Agent) else None,
+            fuel=FUEL,
+        )
+        return await graph_runs.visible_result(self.session, caller, result)
 
     # Promoting
 

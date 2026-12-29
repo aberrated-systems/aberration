@@ -7,9 +7,9 @@ policy, which stay with members.
 
 import asyncio
 import os
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from off_key_core.auth.agents import OPEN_TO_AGENTS
 from off_key_core.auth.permissions import Permission
 from off_key_core.components import HOST_BUILTINS
@@ -18,8 +18,12 @@ from off_key_core.schemas.components import (
     BuildView,
     ComponentDraft,
     ComponentTemplate,
+    GraphRecordingPage,
+    GraphRecordingQuery,
     GraphReplayCreate,
     GraphReplayView,
+    GraphRunReplay,
+    GraphRunView,
     HostBuiltinComponentView,
     HostModelDownloadRequest,
     HostModelStatus,
@@ -43,11 +47,12 @@ from off_key_core.utils.forecast_client import (
     ForecastServiceError,
     inference_router,
 )
+from off_key_domain.services.components.graph_runs import GraphRunAccess
 from off_key_domain.services.components.graphs import SavedGraphLibrary
 from off_key_domain.services.components.library import ComponentLibrary
 
 from ...providers import get_component_library, get_saved_graph_library
-from ..access import current_member, require_permission
+from ..access import acting_for, current_member, require_permission
 from ..errors import DomainErrorRoute
 
 caller_may_design = require_permission(Permission.manage_monitors)
@@ -168,6 +173,16 @@ async def download_host_model(body: HostModelDownloadRequest):
     return _to_host_model_status(info)
 
 
+def _graph_access(
+    request: Request,
+    caller: User | Agent = Depends(caller_may_design),
+) -> GraphRunAccess:
+    member = acting_for(request) if isinstance(caller, Agent) else caller
+    return GraphRunAccess(
+        caller, member is None or Permission.use_dojo in member.permissions
+    )
+
+
 @router.post(
     "/replay-graph",
     response_model=GraphReplayView,
@@ -175,12 +190,54 @@ async def download_host_model(body: HostModelDownloadRequest):
 )
 async def replay_component_graph(
     request: GraphReplayCreate,
-    caller: User | Agent = Depends(caller_may_design),
+    access: GraphRunAccess = Depends(_graph_access),
     library: ComponentLibrary = Depends(get_component_library),
 ):
     """Replay a pinned `aberration.graph/1` component graph over recorded
     telemetry or a Dojo dataset (including fault-injected copies and label scoring)."""
-    return await library.replay_graph(caller, request)
+    return await library.replay_graph(access, request)
+
+
+@router.get(
+    "/graph-runs/{run_id}", response_model=GraphRunView, openapi_extra=OPEN_TO_AGENTS
+)
+async def get_graph_run(
+    run_id: str,
+    access: GraphRunAccess = Depends(_graph_access),
+    library: ComponentLibrary = Depends(get_component_library),
+):
+    """Reopen the original graph, input identity, runtime and results of a replay."""
+    return await library.graph_run(access, run_id)
+
+
+@router.get(
+    "/graph-runs/{run_id}/recording",
+    response_model=GraphRecordingPage,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def get_graph_run_recording(
+    run_id: str,
+    query: Annotated[GraphRecordingQuery, Query()],
+    access: GraphRunAccess = Depends(_graph_access),
+    library: ComponentLibrary = Depends(get_component_library),
+):
+    """Read selected ports in time order between inclusive Unix millisecond bounds."""
+    return await library.graph_recording(access, run_id, query)
+
+
+@router.post(
+    "/graph-runs/{run_id}/replay",
+    response_model=GraphReplayView,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def replay_graph_run(
+    run_id: str,
+    request: GraphRunReplay,
+    access: GraphRunAccess = Depends(_graph_access),
+    library: ComponentLibrary = Depends(get_component_library),
+):
+    """Run the original or a comparison graph on the same frozen inputs."""
+    return await library.replay_graph_run(access, run_id, request)
 
 
 @router.get(

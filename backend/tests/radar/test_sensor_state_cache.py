@@ -302,3 +302,20 @@ def test_without_required_readings_each_seen_reading_reports_its_limit():
     for at in (1000, 1060, 1120):
         _send(cache, clock, "x", at, value=1.0)
     assert cache.stale_after_seconds() == {"x": 300}
+
+
+def test_explicit_graph_freshness_bounds_learned_holds():
+    clock = Clock()
+    cache = SensorStateCache(
+        {"flow", "speed", "pressure"}, clock=clock, monotonic=clock, max_stale_ms=0
+    )
+    observations = []
+    for second in range(10):
+        for sensor in ("speed", "pressure", "flow"):
+            if sensor == "flow" and 4 <= second <= 6:
+                continue
+            result = _send(cache, clock, sensor, 1000 + second)
+            if result.status == "aligned":
+                assert set(result.input_timestamps.values()) == {1000 + second}
+                observations.append(second)
+    assert observations == [0, 1, 2, 3, 7, 8, 9]

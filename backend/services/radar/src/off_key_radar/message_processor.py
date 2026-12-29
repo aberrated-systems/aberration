@@ -48,6 +48,7 @@ class MessageProcessor:
         coverage: CoverageTracker | None = None,
         clock: Callable[[], float] | None = None,
         monotonic: Callable[[], float] | None = None,
+        max_stale_ms: int | None = None,
     ):
         """
         Initialize message processor.
@@ -80,6 +81,7 @@ class MessageProcessor:
         self.alignment = SensorStateCache(
             self.required_sensors,
             timing,
+            max_stale_ms=max_stale_ms,
             held=held,
             discrete_sensors=self.discrete_sensors,
             clock=clock,

@@ -195,6 +195,7 @@ def monitoring_evidence_table(metadata: MetaData) -> Table:
             server_default=text("'[]'"),
         ),
         Column("threshold", Float, nullable=False),
+        Column("scorable", Boolean, nullable=True),
         Column("alarm", Boolean, nullable=False, default=False),
         # The policy fired and a Mute alarms step kept the alarm from being raised.
         Column(

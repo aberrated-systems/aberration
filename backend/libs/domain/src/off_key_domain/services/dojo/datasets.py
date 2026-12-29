@@ -26,6 +26,8 @@ from off_key_core.db.models import (
     DojoLabel,
     DojoPoint,
     DojoSeries,
+    GraphRun,
+    GraphRunSnapshot,
     Telemetry,
     User,
 )
@@ -261,7 +263,7 @@ class DojoDatasets:
         row = await dataset_row(self.session, dataset_id, lock=True)
         agent = caller if isinstance(caller, Agent) else None
         if agent is not None:
-            self._require_agent_may_delete(row, agent)
+            await self._require_agent_may_delete(row, agent)
         # Points carry no foreign key, so they go first.
         await self.session.execute(
             delete(DojoPoint).where(
@@ -277,10 +279,20 @@ class DojoDatasets:
                 "dojo_dataset_deleted_by_agent", agent.name, {"dataset_id": dataset_id}
             )
 
-    @staticmethod
-    def _require_agent_may_delete(row: DojoDataset, agent: Agent) -> None:
+    async def _require_agent_may_delete(self, row: DojoDataset, agent: Agent) -> None:
         if row.created_by_agent_id != agent.id:
             raise ForbiddenError("A key deletes only the datasets it made")
+        other_run = await self.session.scalar(
+            select(GraphRun.id)
+            .join(GraphRunSnapshot)
+            .where(
+                GraphRunSnapshot.dataset_id == row.id,
+                GraphRun.requested_by_agent_id.is_distinct_from(agent.id),
+            )
+            .limit(1)
+        )
+        if other_run is not None:
+            raise ForbiddenError("Another caller has saved a run on this dataset.")
 
     async def points(
         self, dataset_id: str, series_id: str, query: DatasetPointsQuery

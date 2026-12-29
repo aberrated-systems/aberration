@@ -24,7 +24,7 @@ PostgreSQL and TimescaleDB tables, relationships and time-series storage rules b
 | `off_key_schema_migrations` | `version` | Applied schema baseline (`000_baseline.sql`) and numbered SQL migrations with SHA-256 checksums and timestamps |
 | `member_favorites` | `(user_id, kind, item_id)` | Per-member pinned catalogue devices, readings and monitors |
 | `anomalies` | `(alarm_id, timestamp)` | Live and manual alarms with `reading_ids` (GIN-indexed), originating `service_id`, detector/silence type and numeric value |
-| `monitoring_evidence` | `(service_id, timestamp, sequence_number)` | Per-tick monitor evaluation evidence: input timestamps, port outputs, score, threshold, forecast bands, sensor attributions and alarm/muted flags |
+| `monitoring_evidence` | `(service_id, timestamp, sequence_number)` | Per-tick monitor evaluation evidence: input timestamps, port outputs, score, threshold, forecast bands, sensor attributions and alarm/muted flags. `scorable` records eligibility before [review warm-up](backend-api.md#comparing-alarm-episodes). Older graph rows have unknown eligibility. |
 | `monitoring_evidence_clock` | `id = 1` | Singleton commit-order watermark serializing evidence `created` timestamps so live chart cursors never skip out-of-order commits |
 | `alarm_notifications` | `alarm_id` | Outbox queue written transactionally with `anomalies` for once-per-minute alert email batching |
 | `alarm_deletions` | `id` | Short-lived (10-minute) frozen event-ID selections and committed counts for retry-safe two-phase bulk alarm deletion |
@@ -79,6 +79,9 @@ PostgreSQL and TimescaleDB tables, relationships and time-series storage rules b
 | --- | --- | --- |
 | `library_components` | `id` | Content-addressed (`sha256(name, source)`) immutable Rust component versions: `version`, `parent_id`, author, `stage` (`draft`, `tested`, `reviewed`, `live`), validated card, compiled `.wasm` bytes and binary digest |
 | `component_replays` | `id` | Single-component sandbox replay records: bound inputs, settings, time window, tick count, pass/failure details, firing summary and fuel metrics |
+| `graph_run_snapshots` | `id` | Compressed input measurements and label intervals for [saved graph runs](backend-api.md#saved-graph-runs), plus bindings, tick limit, hold policy and the SHA-256 digest of the aligned CSV |
+| `graph_runs` | `id` | One execution with the pinned graph, library component IDs, runtime revision, host version, fuel budget, requester, recorded port names and result. A comparison names its parent in `source_run_id`. |
+| `graph_run_chunks` | `(run_id, end_ms)` | Up to 256 executed ticks of compressed port data in time order. The index lets a reader seek straight to the block containing or following a requested time. |
 | `component_promotions` | `id` | Stage transitions: automatic `tested` promotion on passing replay, and `shadow` / `live` review requests (`waiting`, `approved`, `declined`) with requester, decider and notes |
 | `component_policy_rules` | `id` | Specificity-ranked promotion rules matching `(target, optional role, optional agent_id)` to approval level `ask`, `reviewer` or `automatic` |
 
@@ -88,6 +91,7 @@ PostgreSQL and TimescaleDB tables, relationships and time-series storage rules b
 - **Agent keys:** revoking (`DELETE`) an `agents` row cascades `agent_owners` and matching `component_policy_rules` while nulling `agent_id` on `design_conversations` and `library_components` so historical conversations, components and running monitors remain intact.
 - **Datasets:** deleting a `dojo_datasets` row cascades `dojo_dataset_series`, `dojo_dataset_labels` and `dojo_pending_labels`, and deletes `dojo_dataset_points` in the Dojo service (`dojo_dataset_points.series_id` omits a row-level foreign key to keep multi-million-row CSV imports fast).
 - **Components:** `library_components.parent_id` forms a version chain; `component_replays` and `component_promotions` cascade with their component version.
+- `graph_run_snapshots.dataset_id → dojo_datasets.id` when a dataset was used. `graph_runs.snapshot_id → graph_run_snapshots.id` and `graph_run_chunks.run_id → graph_runs.id`. Deleting a dataset cascades through all three tables. Comparisons share the original snapshot. Inline CSV and recorded history have independent snapshots.
 
 ## Time-series details
 

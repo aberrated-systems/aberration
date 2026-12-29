@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from ..models.pipeline_digest import digest
+from .alarm_review import AlarmPolicy, AlarmReview
 from .conversations import Identifier
 from .devices import FeatureAttribution
 from .pipelines import BoundInput
@@ -267,6 +268,7 @@ class ReplayRef(BaseModel):
 
 
 class GraphReplayCreate(_Body):
+    alarm_policy: AlarmPolicy = Field(default_factory=AlarmPolicy)
     graph: dict[str, Any] = Field(
         description="Pinned aberration.graph/1 component graph definition."
     )
@@ -317,13 +319,70 @@ class GraphReplayCreate(_Body):
     )
 
 
+class ReplayWindow(BaseModel):
+    """Bounds in UTC. There can be gaps between the endpoints."""
+
+    start: datetime
+    end: datetime
+
+
+class ReplayInputCoverage(BaseModel):
+    """One graph input column before alignment, then its missing observations."""
+
+    binding: str | None
+    available: ReplayWindow | None
+    loaded: ReplayWindow | None
+    loaded_values: int
+    truncated: bool
+    missing_ticks: int = Field(
+        description="Executed ticks missing this input after holding."
+    )
+
+
+class GraphReplayCoverage(BaseModel):
+    """Coverage of a graph replay, independent of label visibility."""
+
+    requested: ReplayWindow
+    available: ReplayWindow | None = Field(
+        description="First to last finite value across inputs before the budget cut."
+    )
+    tick_limit: int
+    per_input_limit: int | None
+    truncated: bool = Field(
+        description="The budget dropped older values of at least one input."
+    )
+    max_stale_ms: int | None
+    loaded_ticks: int
+    executed: ReplayWindow | None
+    scored: ReplayWindow | None
+    scored_ticks: int = Field(
+        description="Ticks with all inputs present and fresh after warm-up."
+    )
+    incomplete_ticks: int
+    scored_firings: int = Field(description="Events and alarms on scored ticks.")
+    inputs: dict[str, ReplayInputCoverage] = Field(
+        description="By graph column, e.g. flow or pumps[0]."
+    )
+    notes: list[str]
+
+
 class GraphReplayLabels(BaseModel):
-    total_labels: int
+    total_labels: int = Field(description="Visible intervals containing a scored tick.")
+    excluded_labels: list[ReplayWindow] = Field(
+        description="Visible intervals without a scored tick, excluded from recall."
+    )
     caught: int
     missed: int
-    false_firings: int
+    unmatched_firings: int = Field(
+        description="Scored events outside any observed label. Their status is unknown."
+    )
+    labelled_firing_fraction: float | None = Field(
+        description="Share of scored events inside an observed label."
+    )
     detection_delays_seconds: list[float]
-    precision: float | None
+    precision: float | None = Field(
+        description="Unknown if any firing is unlabelled or there are no scored events."
+    )
     recall: float | None
 
 
@@ -357,19 +416,28 @@ class GraphReplayManifest(BaseModel):
 
 class GraphReplayView(BaseModel):
     manifest: GraphReplayManifest
-    ticks: int
-    passed: bool = Field(description="Whether every tick ran without a failure.")
+    run_id: str = Field(description="Reopen the run or replay its frozen inputs by ID.")
+    ticks: int = Field(
+        description="Ticks returned by the host, including incomplete inputs."
+    )
+    passed: bool = Field(description="Whether every loaded tick ran without a failure.")
     failure: ReplayFailure | None
+    coverage: GraphReplayCoverage
+    alarms: AlarmReview
     fired_count: int
-    fired_per_day: float | None
-    fired: list[FiredAt] = Field(description="The first events and alarms.")
+    fired_per_day: float | None = Field(
+        description="Terminal events on scored ticks per evaluated day."
+    )
     dataset_id: str | None
-    start: datetime
-    end: datetime
+    start: datetime = Field(description="First loaded tick.")
+    end: datetime = Field(description="Last loaded tick.")
     seconds: float
     label_evaluation: GraphReplayLabels | None = Field(
         default=None,
         description="Detection metrics against the Dojo dataset's visible labels.",
+    )
+    fired: list[FiredAt] = Field(
+        description="The first events and alarms, including incomplete ticks."
     )
     peak_attributions: list[FeatureAttribution] = Field(
         default_factory=list,
@@ -384,6 +452,65 @@ class GraphReplayView(BaseModel):
             "Full `aberration.recording/1` NDJSON lines when `include_recording` "
             "was requested."
         ),
+    )
+
+
+class GraphRunView(BaseModel):
+    """Frozen graph, input identity, execution provenance and original result."""
+
+    id: str
+    source_run_id: str | None
+    created_at: datetime
+    requested_by: str
+    graph: dict[str, Any]
+    bindings: dict[str, list[str]] | None
+    inputs_digest: str = Field(
+        description="SHA-256 of the aligned CSV sent to the host."
+    )
+    runtime_revision: str
+    host_version: str | None
+    fuel: int
+    ports: list[str]
+    result: GraphReplayView
+
+
+class GraphRunReplay(_Body):
+    graph: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "A pinned graph with the same ordered input IDs and widths. "
+            "Omit to repeat the original."
+        ),
+    )
+
+
+class GraphRecordingQuery(_Body):
+    start_ms: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
+    end_ms: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
+    ports: list[str] | None = Field(default=None, min_length=1, max_length=16)
+    limit: int = Field(default=50, ge=1, le=200)
+
+    @model_validator(mode="after")
+    def ordered(self) -> "GraphRecordingQuery":
+        if (
+            self.start_ms is not None
+            and self.end_ms is not None
+            and self.start_ms > self.end_ms
+        ):
+            raise ValueError("start_ms must be no later than end_ms.")
+        return self
+
+
+class GraphRecordingTick(BaseModel):
+    time: int = Field(description="Event time in Unix milliseconds.")
+    ports: dict[str, Any]
+
+
+class GraphRecordingPage(BaseModel):
+    run_id: str
+    ticks: list[GraphRecordingTick]
+    next_start_ms: int | None = Field(
+        description="First unreturned time within the request. Pass it as start_ms."
     )
 
 

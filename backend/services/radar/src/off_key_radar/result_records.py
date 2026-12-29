@@ -449,6 +449,9 @@ class ResultProjector:
                     ),
                     "forecasts": _normalize_forecasts(context.get("forecasts")),
                     "threshold": float(threshold),
+                    "scorable": context.get("scorable")
+                    if context_key == "component_graph"
+                    else True,
                     "alarm": bool(context.get("alarm_fired", False)),
                     "muted": bool(context.get("alarm_muted", False)),
                 }

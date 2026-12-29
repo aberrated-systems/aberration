@@ -81,7 +81,7 @@ In a typical autonomous workflow, an MCP agent:
 1. Calls `get_access` and `get_system_health` (or `list_devices`, `list_readings`, `profile_reading` and `get_values`) to understand cadence, seasonality, noise and capacity.
 2. Calls `read_library` (including `host_models=true`, and `download_host_model` if weights are uncached) to inspect built-in WebAssembly and remote inference components.
 3. Optionally reads `get_component_template`, calls `write_component` to compile custom Rust detection logic in the server sandbox in ~1 second, and runs `replay_component` to promote the draft to `tested`.
-4. Assembles an `aberration.graph/1` pipeline and calls `replay_graph`—optionally passing synthetic `faults` to evaluate precision, recall, detection delay and per-sensor `attributions` on recorded history.
+4. Assembles an `aberration.graph/1` pipeline and calls `replay_graph`—optionally passing synthetic `faults` to evaluate recall and detection delay on recorded history. Check input coverage and inspect per-sensor `attributions`.
 5. Saves the graph (`save_graph`), requests promotion review (`request_component_review`), replies in Chat (`reply_to_conversation`), or starts a shadow/live monitor (`start_component_graph_monitor`).
 
 Every MCP tool and its underlying REST route are listed under [MCP server for agents](../reference/backend-api.md#mcp-server-for-agents).
@@ -96,18 +96,22 @@ Install the Python SDK (Python 3.12+, `httpx`):
 pip install "aberration-sdk @ git+https://github.com/aberrated-systems/aberration#subdirectory=backend/libs/sdk"
 export ABERRATION_URL=https://<dashboard>/api ABERRATION_KEY=offkey_…
 ```
+For a saved graph with one input named `flow`, replace the graph and reading
+IDs below with yours. Inspect [coverage](../reference/backend-api.md#graph-replay-coverage)
+before treating a successful replay as evidence for the whole week.
 
 ```python
 from aberration import Client
 
 with Client() as client:
-    profile = client.profile_reading("stream:dc-current", days=14)
-    replay = client.replay_graph(
-        graph,
-        bindings={"current": ["stream:dc-current"]},
-        days=7,
-    )
-    print(replay["ticks"], replay["fired_count"], replay.get("label_evaluation"))
+    graph = client.get_saved_graph("cooling-circuit")["graph"]
+    run = client.replay_graph(graph, {"flow": ["pump/flow"]}, days=7)
+    print(run["run_id"])
+    coverage = run["coverage"]
+    print(coverage["requested"], coverage["scored"])
+    print(coverage["scored_ticks"], "of", run["ticks"], "executed ticks")
+    for note in coverage["notes"]:
+        print(note)
 ```
 
 - **Full OpenAPI coverage:** every `/v1` operation (except raw `/v1/ingest` pushes) is a typed method on `Client` matching its OpenAPI `operationId`—such as `list_devices`, `profile_reading`, `list_components`, `create_component`, `build_component`, `replay_component`, `replay_component_graph`, `create_component_graph_monitor` and `query_alarms`. Return payloads are typed as `TypedDict` definitions in `aberration.api`, and HTTP errors raise `ApiError` with the server's message in `detail`.
@@ -116,3 +120,68 @@ with Client() as client:
 - **Zero-dependency TypeScript client:** [`aberration.ts`](https://github.com/aberrated-systems/aberration/blob/main/backend/libs/sdk/typescript/aberration.ts) provides the exact same generated methods and types in a single standalone file runnable directly on Node 22.6+ (`new Client({ url, key })`).
 
 Both clients are generated directly from the gateway's OpenAPI schema and verified in CI on every API change.
+
+## Review another agent’s replay
+
+Keep the `run_id` from `replay_graph`. Another authorized agent can call
+`get_graph_run` to see the graph, bindings, input digest, coverage and
+results. To check a firing, ask for a few seconds of one or more ports.
+The following example uses the Python client and a run ID from the first
+agent. It inspects the firing port and the graph input named `flow`.
+
+```python
+with Client() as client:
+    saved = client.get_graph_run(run_id)
+    firings = saved["result"]["fired"]
+    if firings:
+        first = firings[0]
+        page = client.get_graph_run_recording(
+            run_id,
+            start_ms=first["time"] - 2000,
+            end_ms=first["time"] + 2000,
+            ports=["flow", first["port"]],
+        )
+        print(page["ticks"])
+
+    baseline = client.get_saved_graph("baseline")["graph"]
+    comparison = client.replay_graph_run(run_id, {"graph": baseline})
+    other = client.get_graph_run(comparison["run_id"])
+    assert saved["inputs_digest"] == other["inputs_digest"]
+    print(saved["result"]["coverage"], other["result"]["coverage"])
+```
+
+The baseline needs the same input IDs, order and widths. Send an empty
+object to repeat the original. Check [the saved run](../reference/backend-api.md#saved-graph-runs)
+for the runtime revision and current label access before making a claim.
+
+## Compare a replay with a shadow monitor
+
+First check the graph version, settings, bindings and hold policy on
+`get_monitor` against the saved run. Then pass the replay's alarm policy
+to `get_monitor_alarms`. Use the monitor's own observation window. For
+example, after starting a shadow monitor and collecting evidence, use
+the saved `run_id` and the shadow `monitor_id`.
+
+```python
+with Client() as client:
+    replay = client.get_graph_run(run_id)["result"]
+    trial = replay["alarms"]
+    shadow = client.get_monitor_alarms(monitor_id, **trial["policy"])
+    for report in (trial, shadow):
+        print(report["start"], report["end"])
+        print(report["count"], "episodes in", report["evaluated_seconds"], "seconds")
+        print(report["episodes_per_day"], report["gap_seconds"], report["gaps"])
+    print(shadow["muted_ticks"], "muted ticks in the evaluation")
+    if not shadow["complete"]:
+        print("Only the newest observations fit. Review a shorter window.")
+```
+
+Choose `alarm_policy` when you call `replay_graph`. For one-second
+readings, a policy of `{"max_gap_ms": 1500, "warmup_ticks": 30}` excludes
+the first 30 ticks and breaks an episode if the interval exceeds 1.5
+seconds. Choose these values from the expected cadence and how long the
+detector takes to learn. A quiet tick ends an episode. Check the
+[episode rules](../reference/backend-api.md#comparing-alarm-episodes) and
+the actual time covered before comparing rates. A null rate means there
+was no measurable evaluation time. Unlabelled firings need investigation
+before you can describe them as false alarms.

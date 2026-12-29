@@ -152,6 +152,27 @@ class AlarmDetail(TypedDict):
     evidence: NotRequired[ChartEvidence | None]
 
 
+class AlarmEpisode(TypedDict):
+    start: str
+    end: str
+    # Consecutive firing ticks, once per tick across all output ports.
+    results: int
+    # Every firing in this episode was muted.
+    muted: bool
+    muted_ticks: int
+    score: float | None
+    threshold: float | None
+    attributions: list[FeatureAttribution]
+
+
+class AlarmGap(TypedDict):
+    start: str
+    end: str
+    reasons: list[
+        Literal["warmup", "unavailable", "unknown", "sequence_gap", "time_gap"]
+    ]
+
+
 class AlarmPage(TypedDict):
     # Newest first.
     items: list[Alarm]
@@ -163,6 +184,13 @@ class AlarmPage(TypedDict):
     readings: list[AlarmReadingCount]
     # Requested reading ids the catalogue does not have; ignored.
     unknown_reading_ids: list[str]
+
+
+class AlarmPolicy(TypedDict):
+    # Longest interval between scored ticks to count as evaluated.
+    max_gap_ms: NotRequired[int]
+    # Exclude the first N executed ticks since the run began.
+    warmup_ticks: NotRequired[int]
 
 
 class AlarmQuery(TypedDict):
@@ -192,6 +220,37 @@ class AlarmReadingCount(TypedDict):
     device_label: str | None
     label: str
     count: int
+
+
+class AlarmReview(TypedDict):
+    """Only consecutive eligible observations inside the gap limit add time."""
+
+    policy: AlarmPolicy
+    start: str | None
+    end: str | None
+    ticks: int
+    evaluated_ticks: int
+    warmup_ticks: int
+    unavailable_ticks: int
+    unknown_ticks: int
+    evaluated_seconds: float
+    gap_seconds: float
+    gap_count: int
+    # Latest 20 intervals excluded from evaluated time.
+    gaps: list[AlarmGap]
+    firing_ticks: int
+    muted_ticks: int
+    excluded_firing_ticks: int
+    excluded_muted_ticks: int
+    # Latest 20 firing ticks outside the review, oldest first.
+    excluded: list[ExcludedFiring]
+    # Alarm episodes on evaluated ticks, including muted episodes.
+    count: int
+    # Latest 20 episodes, oldest first.
+    listed: list[AlarmEpisode]
+    episodes_per_day: float | None
+    # Unknown without verified normal intervals.
+    false_alarms_per_day: float | None
 
 
 class AlarmSelection(TypedDict):
@@ -316,6 +375,8 @@ class ChartEvidence(TypedDict):
     # interval.
     forecasts: list[ForecastEvidence]
     threshold: float
+    # Eligible before review warm-up. Null when eligibility is unknown.
+    scorable: NotRequired[bool | None]
     alarm: bool
     # The detection rule fired and a Mute alarms step kept the alarm from being raised;
     # alarm is then false.
@@ -787,9 +848,17 @@ class Evidence(TypedDict):
     # interval.
     forecasts: list[ForecastEvidence]
     threshold: float
+    # Eligible before review warm-up. Null when eligibility is unknown.
+    scorable: NotRequired[bool | None]
     alarm: bool
     # The detection rule fired and a Mute alarms step kept the alarm from being raised;
     # alarm is then false.
+    muted: bool
+
+
+class ExcludedFiring(TypedDict):
+    time: str
+    reason: Literal["warmup", "unavailable", "unknown"]
     muted: bool
 
 
@@ -935,7 +1004,45 @@ class GraphPart(TypedDict):
     replay: NotRequired[dict[str, Any] | None]
 
 
+class GraphRecordingPage(TypedDict):
+    run_id: str
+    ticks: list[GraphRecordingTick]
+    # First unreturned time within the request. Pass it as start_ms.
+    next_start_ms: int | None
+
+
+class GraphRecordingTick(TypedDict):
+    # Event time in Unix milliseconds.
+    time: int
+    ports: dict[str, Any]
+
+
+class GraphReplayCoverage(TypedDict):
+    """Coverage of a graph replay, independent of label visibility."""
+
+    requested: ReplayWindow
+    # First to last finite value across inputs before the budget cut.
+    available: ReplayWindow | None
+    tick_limit: int
+    per_input_limit: int | None
+    # The budget dropped older values of at least one input.
+    truncated: bool
+    max_stale_ms: int | None
+    loaded_ticks: int
+    executed: ReplayWindow | None
+    scored: ReplayWindow | None
+    # Ticks with all inputs present and fresh after warm-up.
+    scored_ticks: int
+    incomplete_ticks: int
+    # Events and alarms on scored ticks.
+    scored_firings: int
+    # By graph column, e.g. flow or pumps[0].
+    inputs: dict[str, ReplayInputCoverage]
+    notes: list[str]
+
+
 class GraphReplayCreate(TypedDict):
+    alarm_policy: NotRequired[AlarmPolicy]
     # Pinned aberration.graph/1 component graph definition.
     graph: dict[str, Any]
     # Map each graph input id to reading id(s) (or Dojo series names/ids when dataset_id
@@ -958,11 +1065,18 @@ class GraphReplayCreate(TypedDict):
 
 
 class GraphReplayLabels(TypedDict):
+    # Visible intervals containing a scored tick.
     total_labels: int
+    # Visible intervals without a scored tick, excluded from recall.
+    excluded_labels: list[ReplayWindow]
     caught: int
     missed: int
-    false_firings: int
+    # Scored events outside any observed label. Their status is unknown.
+    unmatched_firings: int
+    # Share of scored events inside an observed label.
+    labelled_firing_fraction: float | None
     detection_delays_seconds: list[float]
+    # Unknown if any firing is unlabelled or there are no scored events.
     precision: float | None
     recall: float | None
 
@@ -991,24 +1105,56 @@ class GraphReplayManifest(TypedDict):
 
 class GraphReplayView(TypedDict):
     manifest: GraphReplayManifest
+    # Reopen the run or replay its frozen inputs by ID.
+    run_id: str
+    # Ticks returned by the host, including incomplete inputs.
     ticks: int
-    # Whether every tick ran without a failure.
+    # Whether every loaded tick ran without a failure.
     passed: bool
     failure: ReplayFailure | None
+    coverage: GraphReplayCoverage
+    alarms: AlarmReview
     fired_count: int
+    # Terminal events on scored ticks per evaluated day.
     fired_per_day: float | None
-    # The first events and alarms.
-    fired: list[FiredAt]
     dataset_id: str | None
+    # First loaded tick.
     start: str
+    # Last loaded tick.
     end: str
     seconds: float
     # Detection metrics against the Dojo dataset's visible labels.
     label_evaluation: NotRequired[GraphReplayLabels | None]
+    # The first events and alarms, including incomplete ticks.
+    fired: list[FiredAt]
     # Per-sensor attributions at the highest-scoring attributed tick of the replay.
     peak_attributions: list[FeatureAttribution]
     # Full `aberration.recording/1` NDJSON lines when `include_recording` was requested.
     recording: NotRequired[str | None]
+
+
+class GraphRunReplay(TypedDict):
+    # A pinned graph with the same ordered input IDs and widths. Omit to repeat the
+    # original.
+    graph: NotRequired[dict[str, Any] | None]
+
+
+class GraphRunView(TypedDict):
+    """Frozen graph, input identity, execution provenance and original result."""
+
+    id: str
+    source_run_id: str | None
+    created_at: str
+    requested_by: str
+    graph: dict[str, Any]
+    bindings: dict[str, list[str]] | None
+    # SHA-256 of the aligned CSV sent to the host.
+    inputs_digest: str
+    runtime_revision: str
+    host_version: str | None
+    fuel: int
+    ports: list[str]
+    result: GraphReplayView
 
 
 class HTTPValidationError(TypedDict):
@@ -1384,6 +1530,40 @@ class MessageView(TypedDict):
         | StepsPart
     ]
     created_at: str
+
+
+class MonitorAlarmReview(TypedDict):
+    policy: AlarmPolicy
+    start: str | None
+    end: str | None
+    ticks: int
+    evaluated_ticks: int
+    warmup_ticks: int
+    unavailable_ticks: int
+    unknown_ticks: int
+    evaluated_seconds: float
+    gap_seconds: float
+    gap_count: int
+    # Latest 20 intervals excluded from evaluated time.
+    gaps: list[AlarmGap]
+    firing_ticks: int
+    muted_ticks: int
+    excluded_firing_ticks: int
+    excluded_muted_ticks: int
+    # Latest 20 firing ticks outside the review, oldest first.
+    excluded: list[ExcludedFiring]
+    # Alarm episodes on evaluated ticks, including muted episodes.
+    count: int
+    # Latest 20 episodes, oldest first.
+    listed: list[AlarmEpisode]
+    episodes_per_day: float | None
+    # Unknown without verified normal intervals.
+    false_alarms_per_day: float | None
+    monitor_id: str
+    shadow: bool
+    running_since: str | None
+    # True if all retained rows in the selected window fit.
+    complete: bool
 
 
 class MonitorDetail(TypedDict):
@@ -1803,6 +1983,18 @@ class ReplayFailure(TypedDict):
     reason: str
 
 
+class ReplayInputCoverage(TypedDict):
+    """One graph input column before alignment, then its missing observations."""
+
+    binding: str | None
+    available: ReplayWindow | None
+    loaded: ReplayWindow | None
+    loaded_values: int
+    truncated: bool
+    # Executed ticks missing this input after holding.
+    missing_ticks: int
+
+
 class ReplayPart(TypedDict):
     type: NotRequired[Literal["replay"]]
     component_id: str
@@ -1844,6 +2036,13 @@ class ReplayView(TypedDict):
     seconds: float
     requested_by: str
     created_at: str
+
+
+class ReplayWindow(TypedDict):
+    """Bounds in UTC. There can be gaps between the endpoints."""
+
+    start: str
+    end: str
 
 
 class RetentionPolicyStatus(TypedDict):
@@ -2536,6 +2735,32 @@ class Operations:
             "DELETE", f"/v1/monitors/{_segment(monitor_id)}", query={"erase": erase}
         )
 
+    def get_monitor_alarms(
+        self,
+        monitor_id: str,
+        *,
+        max_gap_ms: int | None = None,
+        warmup_ticks: int | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+        limit: int | None = None,
+    ) -> MonitorAlarmReview:
+        """Review episodes, muted firings and scored time in retained evidence.
+
+        `GET /v1/monitors/{monitor_id}/alarms` · agent keys: any
+        """
+        return self._call(
+            "GET",
+            f"/v1/monitors/{_segment(monitor_id)}/alarms",
+            query={
+                "max_gap_ms": max_gap_ms,
+                "warmup_ticks": warmup_ticks,
+                "start": start,
+                "end": end,
+                "limit": limit,
+            },
+        )
+
     def stop_monitor(
         self, monitor_id: str, body: MonitorStop | None = None
     ) -> MonitorStopped:
@@ -2693,6 +2918,46 @@ class Operations:
         `POST /v1/components/replay-graph` · agent keys: any
         """
         return self._call("POST", "/v1/components/replay-graph", body=body)
+
+    def get_graph_run(self, run_id: str) -> GraphRunView:
+        """Reopen the original graph, input identity, runtime and results of a replay.
+
+        `GET /v1/components/graph-runs/{run_id}` · agent keys: any
+        """
+        return self._call("GET", f"/v1/components/graph-runs/{_segment(run_id)}")
+
+    def get_graph_run_recording(
+        self,
+        run_id: str,
+        *,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        ports: list[str] | None = None,
+        limit: int | None = None,
+    ) -> GraphRecordingPage:
+        """Read selected ports in time order between inclusive Unix millisecond bounds.
+
+        `GET /v1/components/graph-runs/{run_id}/recording` · agent keys: any
+        """
+        return self._call(
+            "GET",
+            f"/v1/components/graph-runs/{_segment(run_id)}/recording",
+            query={
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "ports": ports,
+                "limit": limit,
+            },
+        )
+
+    def replay_graph_run(self, run_id: str, body: GraphRunReplay) -> GraphReplayView:
+        """Run the original or a comparison graph on the same frozen inputs.
+
+        `POST /v1/components/graph-runs/{run_id}/replay` · agent keys: any
+        """
+        return self._call(
+            "POST", f"/v1/components/graph-runs/{_segment(run_id)}/replay", body=body
+        )
 
     def list_saved_graphs(self) -> list[SavedGraphSummary]:
         """Saved component graphs in the workspace, newest updated first.

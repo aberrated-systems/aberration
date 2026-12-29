@@ -1,5 +1,6 @@
 """Devices, measurements and evidence addressed by catalogue id."""
 
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ValidationError
 from ...repositories import MonitoringEvidenceRepository, TelemetryRepository
+from ..alarm_review import evidence_scorable
 from .catalogue_ids import CatalogueIds
 from .telemetry import TelemetryQueryService
 
@@ -95,6 +97,23 @@ class CatalogueDataService:
         )
         return [self._full(row) for row in reversed(rows)]
 
+    def alarm_observations(
+        self,
+        *,
+        stream_ids: list[str],
+        service_id: str,
+        start: datetime | None,
+        end: datetime | None,
+        limit: int,
+    ) -> AsyncIterator[Mapping[str, Any]]:
+        return self._evidence.alarm_observations(
+            scope=self._ids.scope(stream_ids),
+            service_id=service_id,
+            start=start,
+            end=end,
+            limit=limit,
+        )
+
     async def chart_evidence(
         self,
         *,
@@ -154,6 +173,7 @@ class CatalogueDataService:
             "detector_inputs": row.detector_inputs or [],
             "forecasts": row.forecasts or [],
             "threshold": row.threshold,
+            "scorable": evidence_scorable(row.strategy, row.scorable),
             "alarm": row.alarm,
             "muted": bool(row.muted),
             "created": row.created or row.timestamp,
@@ -183,6 +203,7 @@ class CatalogueDataService:
             "detector_inputs": row.detector_inputs or [],
             "forecasts": row.forecasts or [],
             "threshold": row.threshold,
+            "scorable": evidence_scorable(row.strategy, row.scorable),
             "alarm": row.alarm,
             "muted": bool(row.muted),
         }

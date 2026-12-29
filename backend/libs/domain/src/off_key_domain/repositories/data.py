@@ -1,8 +1,8 @@
 """SQLAlchemy repositories for TACTIC data-service use cases."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from off_key_core.db.alarm_notifications import record_alarms
 from off_key_core.db.models import (
@@ -23,6 +23,7 @@ from sqlalchemy import (
     DateTime,
     Text,
     and_,
+    case,
     delete,
     distinct,
     false,
@@ -456,6 +457,48 @@ class MonitoringEvidenceRepository:
         result = await self._session.execute(query)
         return list(result.scalars().all())
 
+    async def alarm_observations(
+        self,
+        *,
+        scope: Iterable[str],
+        service_id: str,
+        start: datetime | None,
+        end: datetime | None,
+        limit: int,
+    ) -> AsyncIterator[Mapping[str, Any]]:
+        """Stream the latest ticks in event order, plus one to reveal truncation."""
+        evidence = MonitoringEvidence
+        order = (evidence.timestamp.desc(), evidence.sequence_number.desc())
+        statement = select(
+            evidence.timestamp,
+            evidence.sequence_number,
+            evidence.strategy,
+            evidence.scorable,
+            evidence.alarm,
+            evidence.muted,
+            evidence.anomaly_score,
+            evidence.threshold,
+            case(
+                (or_(evidence.alarm, evidence.muted), evidence.detector_results)
+            ).label("detector_results"),
+            func.row_number().over(order_by=order).label("newest_rank"),
+        ).where(
+            evidence.service_id == service_id,
+            touches_readings(evidence.reading_ids, scope),
+        )
+        if start is not None:
+            statement = statement.where(evidence.timestamp >= start)
+        if end is not None:
+            statement = statement.where(evidence.timestamp <= end)
+        recent = statement.order_by(*order).limit(limit + 1).subquery()
+        ordered = select(recent).order_by(recent.c.newest_rank.desc())
+        rows = await self._session.stream(ordered.execution_options(yield_per=512))
+        try:
+            async for row in rows.mappings():
+                yield row
+        finally:
+            await rows.close()
+
     async def list_chart(
         self,
         *,
@@ -484,6 +527,7 @@ class MonitoringEvidenceRepository:
                 list[dict[str, object]],
                 list[dict[str, object]],
                 float,
+                bool | None,
                 bool,
                 bool,
                 datetime | None,
@@ -505,6 +549,7 @@ class MonitoringEvidenceRepository:
             MonitoringEvidence.detector_inputs,
             MonitoringEvidence.forecasts,
             MonitoringEvidence.threshold,
+            MonitoringEvidence.scorable,
             MonitoringEvidence.alarm,
             MonitoringEvidence.muted,
             MonitoringEvidence.created,
@@ -513,7 +558,8 @@ class MonitoringEvidenceRepository:
         if service_id is not None:
             query = query.where(MonitoringEvidence.service_id == service_id)
         if alarm is not None:
-            query = query.where(MonitoringEvidence.alarm.is_(alarm))
+            fired = or_(MonitoringEvidence.alarm, MonitoringEvidence.muted)
+            query = query.where(fired.is_(alarm))
 
         if after_created is not None:
             if (

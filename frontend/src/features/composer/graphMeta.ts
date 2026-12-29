@@ -53,7 +53,7 @@ type GraphReplayLabelsSummary = {
   total_labels: number;
   caught: number;
   missed: number;
-  false_firings: number;
+  unmatched_firings: number;
   precision: number | null;
   recall: number | null;
   median_delay_seconds: number | null;
@@ -98,7 +98,7 @@ export function parseGraphReplaySummary(raw: unknown): GraphReplaySummary | null
         total_labels: evalRec.total_labels,
         caught: evalRec.caught,
         missed: evalRec.missed,
-        false_firings: isNumber(evalRec.false_firings) ? evalRec.false_firings : 0,
+        unmatched_firings: isNumber(evalRec.unmatched_firings) ? evalRec.unmatched_firings : 0,
         precision: isNumber(evalRec.precision) ? evalRec.precision : null,
         recall: isNumber(evalRec.recall) ? evalRec.recall : null,
         median_delay_seconds: medianOf(delays),

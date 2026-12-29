@@ -1,7 +1,7 @@
 """A graph score must describe a complete replay of the selected inputs."""
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from off_key_core.components import HOST_BUILTINS, TIMESTRAL_NAME, WINDOW_SCORER_NAME
@@ -10,6 +10,8 @@ from off_key_core.db.dojo import DojoDataset, DojoLabel, DojoPoint, DojoSeries
 from off_key_core.db.models import Agent, User
 from off_key_core.schemas.components import GraphReplayCreate
 from off_key_domain.errors import ValidationError
+from off_key_domain.services.components.graph_inputs import Column, GraphInputs
+from off_key_domain.services.components.graph_runs import GraphRunAccess
 from off_key_domain.services.components.library import ComponentLibrary
 from off_key_domain.services.components.replay_limits import validate_dataset_replay
 from off_key_domain.services.components.sandbox import Ran
@@ -60,14 +62,19 @@ def dataset():
         session.flush()
         db = AsyncMock()
         db.execute.side_effect = session.execute
+        db.scalars.side_effect = session.scalars
+        db.add = session.add
         db.get.side_effect = session.get
         sandbox = AsyncMock()
         library = ComponentLibrary(db, sandbox=sandbox)
-        library._resolve_graph_artifacts = AsyncMock(return_value={})
+        library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
         request = GraphReplayCreate(
             graph=GRAPH, dataset_id="data", bindings={"x": ["sensor"]}
         )
-        yield library, sandbox, request, dataset
+        with patch(
+            "off_key_domain.services.components.graph_runs.save_run", AsyncMock()
+        ):
+            yield library, sandbox, request, dataset
     engine.dispose()
 
 
@@ -77,9 +84,10 @@ def recording(*times):
             {
                 "time": time,
                 "ports": {
+                    "x": time / 1000,
                     "r.event": {"reason": "high", "strength": 1}
                     if time == 1000
-                    else None
+                    else None,
                 },
             }
             for time in times
@@ -97,7 +105,7 @@ async def test_dataset_replay_refuses_a_truncated_input_before_running(
     )
     sandbox.replay_graph.return_value = recording(2000, 3000)
     with pytest.raises(ValidationError, match="smaller dataset"):
-        await library.replay_graph(User(), request)
+        await library.replay_graph(GraphRunAccess(User(), True), request)
     sandbox.replay_graph.assert_not_awaited()
 
 
@@ -108,7 +116,7 @@ async def test_dataset_replay_refuses_two_values_in_the_same_millisecond(dataset
     )
     sandbox.replay_graph.return_value = recording(1000, 2000, 3000)
     with pytest.raises(ValidationError, match="same millisecond"):
-        await library.replay_graph(User(), request)
+        await library.replay_graph(GraphRunAccess(User(), True), request)
     sandbox.replay_graph.assert_not_awaited()
 
 
@@ -134,7 +142,7 @@ async def test_uneven_series_can_share_a_tick_at_the_value_limit(dataset, monkey
         bindings={"x": ["sensor", "y"]},
     )
     sandbox.replay_graph.return_value = recording(1000, 1001, 2000, 3000)
-    assert (await library.replay_graph(User(), request)).passed
+    assert (await library.replay_graph(GraphRunAccess(User(), True), request)).passed
     assert sandbox.replay_graph.await_args.args[2].splitlines()[1:3] == [
         "1000,1.0,7.0",
         "1001,4.0,",
@@ -143,7 +151,7 @@ async def test_uneven_series_can_share_a_tick_at_the_value_limit(dataset, monkey
         insert(DojoPoint).values(series_id="y", timestamp=at(2), value=6)
     )
     with pytest.raises(ValidationError, match="smaller dataset"):
-        await library.replay_graph(User(), request)
+        await library.replay_graph(GraphRunAccess(User(), True), request)
     sandbox.replay_graph.assert_awaited_once()
 
 
@@ -189,13 +197,18 @@ async def test_dataset_replay_bounds_expanded_work_before_inference(
         f"x[{i}]" if width > 1 else "x": times if not i else times[:1000]
         for i in range(width)
     }
-    library._load_dataset_columns = AsyncMock(return_value=(columns, None))
+    monkeypatch.setattr(
+        "off_key_domain.services.components.graph_inputs._dataset_inputs",
+        AsyncMock(
+            return_value=GraphInputs({k: Column(v) for k, v in columns.items()}, None)
+        ),
+    )
     monkeypatch.setattr(
         "off_key_domain.services.components.library.resolve_inference_urls",
         lambda: ("", ""),
     )
     with pytest.raises(ValidationError, match=reason):
-        await library.replay_graph(User(), request)
+        await library.replay_graph(GraphRunAccess(User(), True), request)
     sandbox.replay_graph.assert_not_awaited()
 
 
@@ -223,7 +236,12 @@ async def test_only_the_input_wired_to_the_model_counts_toward_its_windows(
     ticks = range(2500)
     columns = {"x": [(i, 1.0) for i in ticks]}
     columns.update({f"y[{i}]": [(0, 1.0)] for i in range(16)})
-    library._load_dataset_columns = AsyncMock(return_value=(columns, None))
+    monkeypatch.setattr(
+        "off_key_domain.services.components.graph_inputs._dataset_inputs",
+        AsyncMock(
+            return_value=GraphInputs({k: Column(v) for k, v in columns.items()}, None)
+        ),
+    )
     monkeypatch.setattr(
         "off_key_domain.services.components.library.resolve_inference_urls",
         lambda: ("http://forecast.test", ""),
@@ -232,7 +250,7 @@ async def test_only_the_input_wired_to_the_model_counts_toward_its_windows(
         "off_key_domain.services.components.library.ensure_remote_models", AsyncMock()
     )
     sandbox.replay_graph.return_value = recording(*ticks)
-    assert (await library.replay_graph(User(), request)).passed
+    assert (await library.replay_graph(GraphRunAccess(User(), True), request)).passed
 
 
 async def test_only_labels_in_the_replayed_window_are_scored_and_holdouts_stay_hidden(
@@ -245,12 +263,12 @@ async def test_only_labels_in_the_replayed_window_are_scored_and_holdouts_stay_h
     )
     sandbox.replay_graph.return_value = recording(1000, 2000, 3000)
     data.source = {"labels_hidden": True}
-    result = await library.replay_graph(User(), request)
+    result = await library.replay_graph(GraphRunAccess(User(), True), request)
     assert result.passed
     assert result.label_evaluation.total_labels == result.label_evaluation.caught == 1
     assert result.label_evaluation.recall == 1
     assert result.manifest.labels_digest is not None
-    hidden = await library.replay_graph(Agent(), request)
+    hidden = await library.replay_graph(GraphRunAccess(Agent(), True), request)
     assert hidden.label_evaluation is None
     assert hidden.manifest.labels_digest is None
 
@@ -272,7 +290,7 @@ async def test_only_labels_in_the_replayed_window_are_scored_and_holdouts_stay_h
 async def test_partial_or_failed_replays_do_not_publish_quality_metrics(dataset, ran):
     library, sandbox, request, _ = dataset
     sandbox.replay_graph.return_value = ran
-    result = await library.replay_graph(User(), request)
+    result = await library.replay_graph(GraphRunAccess(User(), True), request)
     assert not result.passed
     assert result.failure is not None
     if "failure" in ran.lines[-1]:

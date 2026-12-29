@@ -6,6 +6,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from off_key_core.auth.agents import AgentStarts, agent_key_digest, new_agent_key
+from off_key_core.auth.permissions import Permission
 from off_key_core.config.assistant import get_assistant_settings
 from off_key_core.db.components import ComponentReplay, LibraryComponent
 from off_key_core.db.locks import MEMBERSHIP_LOCK
@@ -13,6 +14,7 @@ from off_key_core.db.models import (
     Agent,
     DesignConversation,
     DesignMessage,
+    DojoDataset,
     HostedAgent,
     User,
 )
@@ -24,6 +26,7 @@ from off_key_core.schemas.conversations import (
     ConversationSummary,
     ConversationUpdate,
     ConversationView,
+    GraphPart,
     MessageCreate,
     MessageView,
     ReplayPart,
@@ -35,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ConflictError, NotFoundError, ValidationError
 from ..components.library import visible
+from ..dojo.labels import labels_hidden
 
 HOSTED_AGENT = "Aberration assistant"
 MAX_CONVERSATIONS = 200
@@ -181,10 +185,40 @@ class ConversationService:
         if after is not None:
             query = query.where(DesignMessage.id > after)
         messages = await self.session.scalars(query.order_by(DesignMessage.id))
+        views = [MessageView.model_validate(item) for item in messages]
+        await self._filter_graph_scores(caller, views)
         return ConversationView(
             **self._summary(conversation, agent).model_dump(),
-            messages=[MessageView.model_validate(item) for item in messages],
+            messages=views,
         )
+
+    async def _filter_graph_scores(
+        self, caller: User | Agent, messages: list[MessageView]
+    ) -> None:
+        """Recheck label access on graph cards saved before a holdout was hidden."""
+        scores = [
+            part.replay
+            for message in messages
+            for part in message.parts
+            if isinstance(part, GraphPart)
+            and part.replay
+            and isinstance(part.replay.get("dataset_id"), str)
+        ]
+        if not scores:
+            return
+        allowed = set()
+        if isinstance(caller, Agent) or Permission.use_dojo in caller.permissions:
+            datasets = await self.session.scalars(
+                select(DojoDataset).where(
+                    DojoDataset.id.in_({score["dataset_id"] for score in scores})
+                )
+            )
+            allowed = {row.id for row in datasets if not labels_hidden(row, caller)}
+        for score in scores:
+            if score["dataset_id"] not in allowed:
+                score.pop("label_evaluation", None)
+                if isinstance(score.get("manifest"), dict):
+                    score["manifest"].pop("labels_digest", None)
 
     async def post(
         self, caller: User | Agent, conversation_id: str, message: MessageCreate

@@ -1,5 +1,5 @@
 {
- "migration": "003_monitor_stop_reason.sql",
+ "migration": "004_evidence_scorable.sql",
  "tables": {
   "agent_owners": [
    "PrimaryKeyConstraint(agent_id)",
@@ -200,6 +200,39 @@
    "rule TEXT NOT NULL",
    "start_at TIMESTAMP WITH TIME ZONE NOT NULL"
   ],
+  "graph_run_chunks": [
+   "PrimaryKeyConstraint(run_id, end_ms)",
+   "data BYTEA NOT NULL",
+   "end_ms BIGINT NOT NULL",
+   "run_id TEXT NOT NULL",
+   "start_ms BIGINT NOT NULL"
+  ],
+  "graph_run_snapshots": [
+   "PrimaryKeyConstraint(id)",
+   "bindings JSONB",
+   "dataset_id TEXT",
+   "id TEXT NOT NULL",
+   "inputs BYTEA NOT NULL",
+   "inputs_digest TEXT NOT NULL",
+   "max_stale_ms INTEGER",
+   "tick_limit INTEGER NOT NULL"
+  ],
+  "graph_runs": [
+   "PrimaryKeyConstraint(id)",
+   "component_ids JSONB NOT NULL",
+   "created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()",
+   "fuel INTEGER NOT NULL",
+   "graph JSONB NOT NULL",
+   "host_version TEXT",
+   "id TEXT NOT NULL",
+   "ports JSONB NOT NULL",
+   "requested_by TEXT NOT NULL",
+   "requested_by_agent_id INTEGER",
+   "result JSONB NOT NULL",
+   "runtime_revision TEXT NOT NULL",
+   "snapshot_id TEXT NOT NULL",
+   "source_run_id TEXT"
+  ],
   "hosted_agents": [
    "PrimaryKeyConstraint(agent_id)",
    "agent_id INTEGER NOT NULL"
@@ -305,6 +338,7 @@
    "reading_ids JSONB NOT NULL",
    "restarted_martingale FLOAT",
    "restarted_martingale_is_infinite BOOLEAN NOT NULL",
+   "scorable BOOLEAN",
    "sequence_number INTEGER NOT NULL",
    "service_id TEXT NOT NULL",
    "strategy TEXT NOT NULL DEFAULT 'static_baseline'",

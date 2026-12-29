@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from aberration.api import (
+    AlarmPolicy,
     GraphReplayCreate,
     GraphReplayView,
     Measurement,
@@ -189,6 +190,7 @@ class Client(Operations):
         days: int = 7,
         dataset_id: str | None = None,
         max_stale_ms: int | None = None,
+        alarm_policy: AlarmPolicy | None = None,
     ) -> GraphReplayView:
         """Replay a pinned `aberration.graph/1` component graph over recorded
         telemetry or a Dojo dataset (including fault-injected copies and label
@@ -202,6 +204,8 @@ class Client(Operations):
             payload["dataset_id"] = dataset_id
         if max_stale_ms is not None:
             payload["max_stale_ms"] = max_stale_ms
+        if alarm_policy is not None:
+            payload["alarm_policy"] = alarm_policy
         return self.replay_component_graph(payload)
 
     def wait_until[T](

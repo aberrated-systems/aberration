@@ -181,7 +181,28 @@ def _graph_said(part: Mapping[str, Any]) -> str:
         extras.append(f"saved_graph_id {part['saved_graph_id']}")
     replay = part.get("replay")
     if isinstance(replay, Mapping) and "fired_count" in replay:
+        if replay.get("run_id"):
+            extras.append(f"run_id {replay['run_id']}")
         extras.append(f"fired {replay['fired_count']} times")
+        alarms = replay.get("alarms")
+        if isinstance(alarms, Mapping) and all(
+            key in alarms for key in ("count", "evaluated_seconds", "gap_seconds")
+        ):
+            extras.append(
+                f"{alarms['count']} episodes in "
+                f"{alarms['evaluated_seconds']} scored seconds, "
+                f"{alarms['gap_seconds']} seconds uncovered"
+            )
+        coverage = replay.get("coverage")
+        if isinstance(coverage, Mapping):
+            if "scored_ticks" in coverage and "ticks" in replay:
+                extras.append(
+                    f"{coverage['scored_ticks']} of {replay['ticks']} ticks scored"
+                )
+            if coverage.get("truncated"):
+                extras.append("input history truncated")
+            if replay.get("passed") is False:
+                extras.append("execution incomplete")
     return f"[Graph shown: {name} ({', '.join(extras)})]"
 
 
@@ -253,8 +274,8 @@ class Shown:
             step["failed"] = True
         self.steps.append(step)
 
-    def _same_graph(self, graph: Mapping[str, Any]) -> dict[str, Any]:
-        if self.graph_part and self.graph_part.get("graph") == graph:
+    def _part_for_graph(self, graph: Mapping[str, Any]) -> dict[str, Any]:
+        if self.graph_part is not None and self.graph_part["graph"] == graph:
             return dict(self.graph_part)
         return {"graph": dict(graph)}
 
@@ -262,7 +283,7 @@ class Shown:
         graph_doc = answered.get("graph")
         if not isinstance(graph_doc, Mapping):
             return
-        next_part = self._same_graph(graph_doc)
+        next_part = self._part_for_graph(graph_doc)
         if answered.get("id"):
             next_part["saved_graph_id"] = str(answered["id"])
         if answered.get("name"):
@@ -274,11 +295,14 @@ class Shown:
     def _saw_replayed_graph(
         self, arguments: Mapping[str, Any], answered: Mapping[str, Any]
     ) -> None:
-        raw_graph = arguments.get("graph")
-        if not isinstance(raw_graph, Mapping):
+        prior = self.graph_part or {}
+        previous_id = prior.get("replay", {}).get("run_id")
+        if previous_id and previous_id == arguments.get("run_id"):
+            arguments = {**prior, **arguments}
+        graph_doc = arguments.get("graph")
+        if not isinstance(graph_doc, Mapping):
             return
-        graph_doc = dict(raw_graph)
-        next_part = self._same_graph(graph_doc)
+        next_part = self._part_for_graph(graph_doc)
         next_part.pop("bindings", None)
         next_part.pop("replay", None)
         if not next_part.get("name") and graph_doc.get("title"):
@@ -290,9 +314,11 @@ class Shown:
                 if isinstance(vals, list)
             }
         replay_keys = (
+            "run_id",
             "ticks",
             "passed",
             "failure",
+            "coverage",
             "fired_count",
             "fired_per_day",
             "dataset_id",
@@ -301,6 +327,13 @@ class Shown:
             "label_evaluation",
         )
         replay_summary = {key: answered[key] for key in replay_keys if key in answered}
+        alarms = answered.get("alarms")
+        if isinstance(alarms, Mapping):
+            replay_summary["alarms"] = {
+                key: value
+                for key, value in alarms.items()
+                if key not in {"listed", "gaps", "excluded"}
+            }
         manifest = answered.get("manifest")
         if isinstance(manifest, Mapping):
             replay_summary["manifest"] = {
@@ -320,8 +353,10 @@ class Shown:
                 self.replayed = (str(component), str(answered["id"]))
         elif name == "save_graph":
             self._saw_saved_graph(answered)
-        elif name == "replay_graph":
+        elif name in {"replay_graph", "replay_graph_run"}:
             self._saw_replayed_graph(arguments, answered)
+        elif name == "get_graph_run" and isinstance(answered.get("result"), Mapping):
+            self._saw_replayed_graph(answered, answered["result"])
 
     def attach(self, arguments: Mapping[str, Any]) -> str | None:
         """Keep what the reply shows beside its text; the problem, if it is wrong.

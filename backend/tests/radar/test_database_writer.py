@@ -240,6 +240,7 @@ def test_build_evidence_record_preserves_static_inference_context(
             ],
             "forecasts": [],
             "threshold": 100.0,
+            "scorable": True,
             "alarm": False,
             "muted": False,
         }

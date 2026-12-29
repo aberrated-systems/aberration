@@ -18,6 +18,9 @@ APPLIED_CHECKSUMS = {
     "003_monitor_stop_reason.sql": (
         "0be07885593abfba9a7fb7032a3f884614e17d28743d6736a0592461a1957453"
     ),
+    "004_evidence_scorable.sql": (
+        "06aa3f3aab2e41a659be0607acc268f09b9cf28c8fa3df5eaecc64c1c783c43e"
+    ),
 }
 
 

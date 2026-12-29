@@ -301,7 +301,12 @@ def test_replay_graph_posts_to_component_graph_replay():
     )
     graph = {"format": "aberration.graph/1", "title": "T", "inputs": [], "nodes": []}
     result = client.replay_graph(
-        graph, {"x": ["r-power"]}, days=5, dataset_id="d1", max_stale_ms=60_000
+        graph,
+        {"x": ["r-power"]},
+        days=5,
+        dataset_id="d1",
+        max_stale_ms=60_000,
+        alarm_policy={"max_gap_ms": 2000, "warmup_ticks": 10},
     )
     assert result["passed"] is True
     assert transport.sent == [
@@ -314,6 +319,7 @@ def test_replay_graph_posts_to_component_graph_replay():
                 "days": 5,
                 "dataset_id": "d1",
                 "max_stale_ms": 60_000,
+                "alarm_policy": {"max_gap_ms": 2000, "warmup_ticks": 10},
             },
         )
     ]

@@ -446,9 +446,9 @@ async def test_old_graph_pins_resolve_the_same_bytes_after_a_builtin_upgrade(
     try:
         async with session_ctx() as session:
             library = ComponentLibrary(session)
-            assert await library._resolve_graph_artifacts(User(), graph) == {
-                "zscore-rule": original
-            }
+            artifacts, ids = await library._resolve_graph_artifacts(User(), graph)
+            assert artifacts == {"zscore-rule": original}
+            assert ids == []
             assert (
                 await _verify_graph_components(
                     session, graph, shadow=False, fallback_dir=release

@@ -324,6 +324,7 @@ async def test_an_interrupted_probe_never_marks_the_worker_ready(tmp_path, monke
             COMPONENT_HOST=tmp_path / "aberration-host",
         )
     )
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: name)
     monkeypatch.setattr(sandbox, "_find_tools", lambda: object())
     probe = AsyncMock(side_effect=[asyncio.CancelledError, OSError("no mounts")])
     monkeypatch.setattr(local, "_sealed", probe)

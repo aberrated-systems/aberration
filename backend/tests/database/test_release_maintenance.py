@@ -744,3 +744,27 @@ async def test_reconciliation_skips_release_paused_monitors_during_maintenance(
             assert paused.operational_stage == "starting"
     finally:
         await engine.dispose()
+
+
+def test_scorable_migration_keeps_old_graph_eligibility_unknown(disposable_database):
+    with disposable_database.begin() as connection:
+        migration = "004_evidence_scorable.sql"
+        previous = {k: v for k, v in migration_files().items() if k < migration}
+        apply_migrations(connection, previous)
+        connection.execute(text("ALTER TABLE monitoring_evidence DROP COLUMN scorable"))
+        connection.execute(
+            text("""
+            INSERT INTO monitoring_evidence
+                (service_id, timestamp, sequence_number, reading_ids, input_timestamps,
+                 strategy, anomaly_score, threshold, alarm, muted,
+                 e_value_is_infinite, restarted_martingale_is_infinite)
+            VALUES ('old', now(), 1, '["a"]', '{}', 'component_graph', 2, 1, false,
+                    true, false, false)
+        """)
+        )
+        assert migration in apply_migrations(connection)["applied"]
+        assert connection.execute(
+            text(
+                "SELECT scorable, muted FROM monitoring_evidence WHERE service_id='old'"
+            )
+        ).one() == (None, True)

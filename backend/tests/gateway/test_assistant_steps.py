@@ -154,17 +154,27 @@ def test_graph_part_merges_save_graph_and_replay_graph_and_formats_in_said():
             "dataset_id": "ds-1",
         },
         {
+            "run_id": "run-oven",
             "ticks": 1440,
+            "coverage": {"scored_ticks": 940, "truncated": True},
             "passed": True,
             "start": "2026-12-19T00:00:00Z",
             "end": "2026-12-20T00:00:00Z",
             "fired_count": 3,
             "fired_per_day": 3.0,
+            "alarms": {
+                "count": 2,
+                "evaluated_seconds": 54000,
+                "gap_seconds": 32400,
+                "listed": [],
+                "gaps": [],
+            },
             "label_evaluation": {
                 "total_labels": 4,
                 "caught": 3,
                 "missed": 1,
-                "false_firings": 0,
+                "unmatched_firings": 0,
+                "labelled_firing_fraction": 1.0,
                 "precision": 1.0,
                 "recall": 0.75,
                 "detection_delays_seconds": [12.0, 18.0, 24.0],
@@ -179,14 +189,39 @@ def test_graph_part_merges_save_graph_and_replay_graph_and_formats_in_said():
     assert graph_part["bindings"] == {"zones": ["oven/z1", "oven/z2"]}
     assert graph_part["layout"] == {"zones": {"x": 40, "y": 80}}
     assert graph_part["replay"]["ticks"] == 1440
+    assert graph_part["replay"]["coverage"]["scored_ticks"] == 940
     assert graph_part["replay"]["fired_count"] == 3
     assert graph_part["replay"]["label_evaluation"]["recall"] == 0.75
 
     message = DesignMessage(parts=parts)
     assert (
-        "[Graph shown: Oven guard (1 step, saved_graph_id g-oven, fired 3 times)]"
-        in said(message)
+        "[Graph shown: Oven guard (1 step, saved_graph_id g-oven, run_id run-oven, "
+        "fired 3 times, 2 episodes in 54000 scored seconds, 32400 seconds uncovered, "
+        "940 of 1440 ticks scored, input history truncated)]" in said(message)
     )
+
+
+def test_reopened_graph_keeps_the_correct_id_when_comparing_runs():
+    shown = Shown()
+    original = {"title": "Original", "nodes": []}
+    shown.saw(
+        "save_graph", {}, {"id": "other", "name": "Other", "graph": {"title": "Other"}}
+    )
+    shown.saw(
+        "get_graph_run",
+        {"run_id": "a"},
+        {
+            "graph": original,
+            "bindings": {"x": ["r"]},
+            "result": {"run_id": "a", "fired_count": 1},
+        },
+    )
+    shown.saw("replay_graph_run", {"run_id": "a"}, {"run_id": "b", "fired_count": 2})
+    part = next(p for p in shown.parts("Repeated.") if p["type"] == "graph")
+    assert part["replay"]["run_id"] == "b"
+    assert part["graph"] == original and part["name"] == "Original"
+    assert "saved_graph_id" not in part
+    assert "run_id b" in said(DesignMessage(parts=[part]))
 
 
 def test_replay_manifest_stays_with_its_graph_and_is_not_reused_for_an_edit():
