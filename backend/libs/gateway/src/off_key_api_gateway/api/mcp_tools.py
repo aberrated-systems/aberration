@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from statistics import median
 from types import FunctionType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import anyio
@@ -1298,7 +1298,7 @@ class GraphTemplate(Args):
     component_id: Identifier = Field(
         description="Built version id from write_component or read_library."
     )
-    bindings: dict[str, Identifier] = Field(
+    bindings: dict[str, Annotated[Identifier, Field(pattern=r"\S")]] = Field(
         min_length=1,
         description='One reading id per input port name, e.g. {"flow": "r-flow"}.',
     )
@@ -1320,11 +1320,6 @@ async def get_graph_template(api: Api, args: GraphTemplate):
         raise ApiRefusal(
             422, "This step has no inputs. Choose one that takes value or features."
         )
-    names = [port["name"] for port in ports]
-    if set(names) != args.bindings.keys():
-        raise ApiRefusal(
-            422, f"Provide one reading for each of {', '.join(names)} in bindings."
-        )
     for port in ports:
         if port["type"] not in {"value", "features"}:
             raise ApiRefusal(
@@ -1332,6 +1327,11 @@ async def get_graph_template(api: Api, args: GraphTemplate):
                 f"Input {port['name']} needs a matching {port['type']} output "
                 "from another step. Start with a step that takes value or features.",
             )
+    names = [port["name"] for port in ports]
+    if set(names) != args.bindings.keys():
+        raise ApiRefusal(
+            422, f"Provide one reading for each of {', '.join(names)} in bindings."
+        )
     step = "step"
     while step in args.bindings:
         step += "_"

@@ -44,7 +44,7 @@ If a defect in the attempted SHA prevents restarted monitors from becoming healt
    ```sh
    docker exec <core-container> /app/bin/python -m aberration_core.deployment abort <SHA>
    ```
-   Monitors already restarted continue running (`restarted` in the JSON output); monitors stopped before the failure remain stopped (`not_restarted`) and can be restarted after recovery.
+   Monitors listed under `restarted` continue running. For monitors listed under `not_restarted`, abort requests shutdown and reopens application writes. If a worker is still running, its readings remain reserved until the pool confirms shutdown and the controller completes the stop. Restart those monitors after recovery.
 3. Rename `<stack_dir>/release-maintenance.json` to `release-maintenance.<SHA>.json` on the manager, dispatch an earlier compatible SHA or a forward fix, and re-enable `AUTO_DEPLOY_ENABLED=true`.
 
 ## Roll back a completed release

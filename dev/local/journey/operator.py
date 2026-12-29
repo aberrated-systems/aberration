@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from getpass import getpass
 
 import httpx
-from aberration import Client
+from aberration import ApiError, Client
 
 from dev.local import run
 
@@ -123,16 +123,26 @@ def provision(member, path):
     ]:
         result = member.create_agent({"name": role + " " + path.name, "starts": starts})
         assert result["starts"] == starts
-        run.private_write(path / role, result["key"])
         run.private_write(path / (role + ".id"), str(result["id"]))
+        run.private_write(path / role, result["key"])
 
 
 def revoke(member, path):
+    errors = []
     for role in ["designer", "reviewer", "launcher"]:
         key = path / role
-        if key.exists():
-            member.revoke_agent((path / (role + ".id")).read_text())
-            key.unlink()
+        id_file = path / (role + ".id")
+        if not key.exists() and not id_file.exists():
+            continue
+        try:
+            if id_file.exists():
+                member.revoke_agent(id_file.read_text().strip())
+                id_file.unlink(missing_ok=True)
+            key.unlink(missing_ok=True)
+        except (OSError, ApiError, httpx.HTTPError) as exc:
+            errors.append((role, exc))
+    if errors:
+        raise errors[0][1]
 
 
 def participant(path, role, task, **kwargs):

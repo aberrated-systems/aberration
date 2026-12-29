@@ -53,7 +53,7 @@ false episodes during verified normal time, at least 90% coverage and 45
 scored seconds. A short window with no completed incident needs more data.
 A pass on these gates cannot establish a daily alarm rate. The reviewer
 can still ask for more evidence. Run the independent checks with
-`uv run --project backend --frozen python -m pytest -q dev/local/journey/test_fixture.py`.
+`uv run --project backend --all-packages --frozen python -m pytest -q dev/local/journey/test_fixture.py`.
 
 Read summary.md and report.json in the printed directory. Never share the
 state directory or the dotenv files. Inspect the record with
@@ -150,3 +150,36 @@ make local-stop
 Stopping preserves the databases, private local state and broker history.
 Run the matching local-up to resume. Never reuse a previous model project
 for an independent trial.
+
+## Summarize a private session
+
+From the repository root, pipe one participant's Codex JSONL session into
+the offline reader. Keep the original file private. It can contain prompts,
+telemetry, tool arguments and account details.
+
+```sh
+python3 -m dev.local.journey.metrics < rollout.jsonl
+```
+
+The reader uses only Python's standard library. It reads standard input
+and prints aggregate JSON. It never searches for session files or connects
+to Docker, Aberration or a model. Only known trial tools on the
+`aberration` server appear by name. Check `unrecognized_mcp_calls`,
+`malformed_lines` and `invalid_usage_records` before using the totals.
+
+- `mcp` and `by_tool` split calls into `successes`, `failures` and `unknown`.
+  A successful call needs a completed status and a result. Builds and replays
+  also need an explicit `built` or `passed=true`. A failed status, `isError`,
+  `passed=false` or `build_state=failed` counts once as a failure. The separate
+  error, replay and build counters can overlap. The first passing replay
+  and first passing graph replay are one-based call numbers across all
+  recognized tools. A missing pass is `null`.
+- `repeated_arguments` counts calls after the first with the same tool
+  and JSON argument object, ignoring key order. Reads can repeat too.
+- `code_mode` counts `exec` calls, recorded script failures and disabled
+  hosts. `multiple_mutations` counts completed scripts with two or more
+  calls marked as writes while only that script was open. Event order
+  alone cannot establish concurrency.
+- `tokens` counts the first valid `token_usage_record.usage` per response
+  ID. Input includes cached tokens. Total tokens are input plus output.
+  Mirrored token counts and cumulative usage records are ignored.

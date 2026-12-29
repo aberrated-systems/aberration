@@ -155,11 +155,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.done = True
                 self.send_error(400, "Code Mode did not return the MCP results")
                 return
+            first = outputs[0] if outputs else []
+            texts = (
+                [first]
+                if isinstance(first, str)
+                else [
+                    part["text"]
+                    for part in first
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                ]
+                if isinstance(first, list)
+                else []
+            )
             nested = next(
                 (
-                    json.loads(part["text"][6:])
-                    for part in outputs[0]
-                    if part["text"].startswith("tools=")
+                    json.loads(line[6:])
+                    for text in texts
+                    for line in text.splitlines()
+                    if line.startswith("tools=")
                 ),
                 [],
             )
