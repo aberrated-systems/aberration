@@ -1271,7 +1271,7 @@ async def get_graph_template(api: Api, args: GraphTemplate):
     component = await read_library(api, LibraryRef(component_id=args.component_id))
     if "graph_pin" not in component or not component.get("card"):
         raise ApiRefusal(
-            422, "Choose a built version with a card in read_library or check build_log."
+            422, "Choose a built version with a card in read_library. Check build_log."
         )
     ports = component["card"]["inputs"]
     if not ports:
