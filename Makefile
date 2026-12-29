@@ -31,3 +31,10 @@ local-stop:
 	python3 dev/local/run.py stop
 local-bootstrap-admin:
 	python3 dev/local/run.py bootstrap-admin $(LOCAL_ARGS)
+
+JOURNEY_UV := $(or $(wildcard dev/local/state/tools/bin/uv),uv)
+.PHONY: test-agent-journey agent-trial
+test-agent-journey:
+	$(JOURNEY_UV) run --project backend --all-packages --frozen python -m dev.local.journey $(ARGS)
+agent-trial:
+	LOCAL_MODEL_TRIAL=1 $(JOURNEY_UV) run --project backend --all-packages --frozen python -m dev.local.journey.trial $(ARGS)

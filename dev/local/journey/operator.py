@@ -1,0 +1,179 @@
+"""Local installation and credential lifecycle. Never imported by participants."""
+
+import json
+import re
+import secrets
+import subprocess
+from contextlib import contextmanager
+from getpass import getpass
+
+import httpx
+from aberration import ApiError, Client
+
+from dev.local import run
+
+SETTINGS = run.read_environment(run.ENV_FILE)
+PROJECT = SETTINGS["COMPOSE_PROJECT_NAME"]
+ROOT = run.LOCAL / "state" / PROJECT
+BASE = "http://127.0.0.1:" + str(int(SETTINGS["LOCAL_FRONTEND_PORT"])) + "/api"
+MAIL = "http://127.0.0.1:" + str(int(SETTINGS["LOCAL_MAILPIT_PORT"]))
+PORT = int(SETTINGS["LOCAL_SOURCE_MQTT_PORT"])
+
+
+def check_stack():
+    if not __debug__ or SETTINGS.get("LOCAL_JOURNEY_ENABLED") != "true":
+        raise RuntimeError("Use a journey installation with Python assertions enabled.")
+    run.ensure_local_docker(run.deployment_environment())
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with httpx.Client(base_url=BASE, trust_env=False) as http:
+        assert http.get("/health").json()["status"] == "healthy"
+        assert http.get("/ready").json()["status"] == "ready"
+        schema = http.get("/openapi.json").json()
+    ops = {
+        v["operationId"]
+        for item in schema["paths"].values()
+        for v in item.values()
+        if "operationId" in v
+    }
+    required = {
+        "accept_invitation",
+        "create_invitation",
+        "list_members",
+        "login",
+        "create_agent",
+        "get_agent",
+        "revoke_agent",
+        "get_catalogue",
+        "save_catalogue",
+        "change_recording",
+        "get_recording_health",
+        "list_devices",
+        "list_device_readings",
+        "profile_reading",
+        "list_measurements",
+        "write_component",
+        "build_component",
+        "replay_component",
+        "import_dojo_history",
+        "inject_dojo_faults",
+        "replay_component_graph",
+        "replay_graph_run",
+        "get_graph_run",
+        "get_graph_run_recording",
+        "create_component_graph_monitor",
+        "get_monitor",
+        "list_chart_evidence",
+        "get_monitor_alarms",
+        "query_alarms",
+        "create_monitor_review",
+        "get_monitor_review",
+        "recommend_monitor_action",
+        "decide_monitor_review",
+    }
+    if required - ops:
+        raise RuntimeError(sorted(required - ops))
+    return {"api_version": schema["info"]["version"], "operations": len(ops)}
+
+
+def invitation(email):
+    with httpx.Client(base_url=MAIL, trust_env=False) as mail:
+        for msg in mail.get("/api/v1/messages").json()["messages"]:
+            if email in [to["Address"] for to in msg["To"]]:
+                body = mail.get("/api/v1/message/" + msg["ID"]).json()["Text"]
+                if link := re.search(r"/register#token=([A-Za-z0-9_-]+)", body):
+                    return link[1]
+    return None
+
+
+@contextmanager
+def account(*, interactive=False):
+    email = SETTINGS["SUPERUSER_MAIL"]
+    private = ROOT / "member"
+    with httpx.Client(base_url=BASE, trust_env=False, timeout=30) as http:
+        if interactive:
+            email = input("Local member email: ").strip()
+            password = getpass("Local member password: ")
+        elif not private.exists():
+            token = invitation(email)
+            if not token:
+                raise RuntimeError(
+                    "Run local-bootstrap-admin on a fresh journey project."
+                )
+            password = secrets.token_urlsafe(34) + "Aa5!"
+            response = http.post(
+                "/v1/auth/accept-invitation",
+                json={"token": token, "password": password},
+            )
+            response.raise_for_status()
+            run.private_write(private, password)
+        else:
+            password = private.read_text()
+        login = http.post("/v1/auth/login", json={"email": email, "password": password})
+        login.raise_for_status()
+        with Client(BASE, login.json()["access_token"], pause=0.4, http=http) as member:
+            yield member
+
+
+def provision(member, path):
+    path.mkdir(mode=0o700)
+    for role, starts in [
+        ("designer", "nothing"),
+        ("reviewer", "nothing"),
+        ("launcher", "shadow"),
+    ]:
+        result = member.create_agent({"name": role + " " + path.name, "starts": starts})
+        assert result["starts"] == starts
+        run.private_write(path / (role + ".id"), str(result["id"]))
+        run.private_write(path / role, result["key"])
+
+
+def revoke(member, path):
+    errors = []
+    for role in ["designer", "reviewer", "launcher"]:
+        key = path / role
+        id_file = path / (role + ".id")
+        if not key.exists() and not id_file.exists():
+            continue
+        try:
+            if id_file.exists():
+                member.revoke_agent(id_file.read_text().strip())
+                id_file.unlink(missing_ok=True)
+            key.unlink(missing_ok=True)
+        except (OSError, ApiError, httpx.HTTPError) as exc:
+            errors.append((role, exc))
+    if errors:
+        raise errors[0][1]
+
+
+def participant(path, role, task, **kwargs):
+    assert role in ("designer", "reviewer")
+    cmd = run.compose_command() + ["run", "--rm", "--no-deps", "-T", "participant"]
+    result = subprocess.run(
+        cmd,
+        input=json.dumps([task, (path / role).read_text(), kwargs]),
+        text=True,
+        env=run.deployment_environment(),
+        stdout=subprocess.PIPE,
+        timeout=210,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def probe(path):
+    results = {}
+    for role in ("designer", "reviewer"):
+        result = participant(path, role, "probe")
+        tools = result["tools"]
+        assert {
+            "get_access",
+            "get_graph_run",
+            "get_graph_run_recording",
+            "replay_graph_run",
+            "get_monitor_alarms",
+            "create_monitor_review",
+            "recommend_monitor_action",
+            "get_monitor_review",
+        } <= set(tools)
+        results[role] = tools
+    return results
