@@ -86,6 +86,36 @@ In a typical autonomous workflow, an MCP agent:
 
 Every MCP tool and its underlying REST route are listed under [MCP server for agents](../reference/backend-api.md#mcp-server-for-agents).
 
+### Build a first graph over MCP
+
+Choose a built WebAssembly component from `read_library` or compile one with
+`write_component`. For a rule, use `Role::Rule` with `PortType::Event`. A terminal
+event counts as a firing. Use `Role::PostProcessing` to emit a
+`PortType::Alarm` with evidence bounds.
+
+Read the input names from `card.inputs`. For a component with two inputs named
+`flow` and `speed`, call `get_graph_template` with the component's `id` and the
+reading IDs from `list_readings`. Replace the example IDs with yours.
+
+```json
+{
+  "component_id": "<component id>",
+  "bindings": {"flow": "pump-flow", "speed": "pump-speed"}
+}
+```
+
+Pass the result directly to `replay_graph`. It includes a pinned graph with
+default settings and a list of reading IDs for each input in `bindings`.
+The graph's `reading` fields label each input. The separate `bindings` select
+the recorded values. The template connects one reading to each `value` or
+`features` port. For other port types, wire an upstream output of the same type.
+
+To add another step, copy its `graph_pin` from `read_library` or
+`write_component` into a node with a unique `id`. Its `component` combines
+the name and `card.version` (for example `pump-rule@0.3.0`), and its `digest`
+is the compiled `wasm_digest`. The library `id` identifies the source version
+for API calls and for `parent_id` when writing a revision.
+
 ## Script it with the SDK
 
 Agents and engineers with code execution can run multi-step evaluations in a single Python or TypeScript script—looping across readings, sweeping component parameters or comparing candidate graphs—so only concise summary tables return to the model context.

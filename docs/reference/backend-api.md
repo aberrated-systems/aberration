@@ -633,6 +633,7 @@ The gateway serves a stateless [Model Context Protocol](https://modelcontextprot
 | `list_devices`, `list_readings` | Discover devices, recorded readings, current values and existing monitor holders | `GET /devices`, `GET /devices/{device_id}/readings`, `GET /monitors`, `GET /readings/{id}/measurements` |
 | `profile_reading`, `get_values` | Inspect cadence, gaps, seasonality and autocorrelation, or fetch raw points over a window | `GET /readings/{reading_id}/profile`, `GET /readings/{reading_id}/measurements/buckets` |
 | `read_library`, `download_host_model` | Browse compiled library components or host-backed models (`host_models=true`), inspect source/replays/promotions, and prefetch checkpoint weights | `GET /components`, `GET /components/{component_id}`, `GET /components/host-models`, `POST /components/host-models/download` |
+| `get_graph_template` | [Build a pinned graph](../user-guide/agents.md#build-a-first-graph-over-mcp) from a built WebAssembly component and one reading ID per input port | `GET /components/{component_id}` |
 | `get_component_template`, `write_component`, `replay_component`, `request_component_review` | Fetch the WIT/Rust template, compile a new component version in the sandbox, replay it to reach `tested`, and request `shadow` or `live` review | `GET /components/template`, `POST /components`, `POST /components/{id}/build`, `POST /components/{id}/replays`, `POST /components/{id}/reviews` |
 | `replay_graph` | Replays a pinned multi-node `aberration.graph/1` component graph over recorded telemetry or a Dojo dataset; with `faults`, injects labelled synthetic faults first and returns label matches, recall and detection delay | `POST /dojo/datasets/history`, `POST /dojo/datasets/{dataset_id}/faults`, `POST /components/replay-graph` |
 | `get_graph_run`, `get_graph_run_recording`, `replay_graph_run` | Reopen a [saved graph run](#saved-graph-runs), inspect ports and compare on the identical frozen inputs | `GET /components/graph-runs/{run_id}`, `GET /components/graph-runs/{run_id}/recording`, `POST /components/graph-runs/{run_id}/replay` |
@@ -644,6 +645,13 @@ The gateway serves a stateless [Model Context Protocol](https://modelcontextprot
 | `start_component_graph_monitor`, `stop_monitor` | Start a shadow or live component-graph monitor, or stop a shadow monitor started by the same key (visible only when `starts` is `shadow` or `live`) | `POST /monitors/component-graph`, `POST /monitors/{monitor_id}/stop` |
 
 Every tool invokes the gateway's routes in-process with the caller's agent key, inheriting identical permissions, holdout-dataset protections, rate limits and validation errors (returned with MCP `isError: true`). Unknown tool arguments are rejected rather than ignored.
+
+MCP also sets `isError: true` when `write_component` returns `build_state: "failed"`
+or when `replay_component`, `replay_graph` or `replay_graph_run` returns `passed: false`.
+The JSON response adds an `error` message and keeps all result fields, including
+the draft or replay `id`, graph `run_id`, build log or failure details, and any
+recorded evidence. Reading a failed attempt with `read_library` or
+`get_graph_run` still succeeds.
 
 ### Typed SDK clients
 
