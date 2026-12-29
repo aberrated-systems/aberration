@@ -364,14 +364,14 @@ describe("Host-backed model components in Composer", () => {
     const { composerApi } = await import("../features/composer/api");
 
     await composerApi.replayGraph({
-      graph: TIMESTRAL_GRAPH as unknown as Record<string, unknown>,
+      graph: TIMESTRAL_GRAPH,
       readings_csv: "time,temp\n1000,20.0\n",
       include_recording: true,
     });
 
     expect(postSpy).toHaveBeenCalledWith(
       "/v1/components/replay-graph",
-      expect.objectContaining({ include_recording: true }),
+      expect.objectContaining({ graph: TIMESTRAL_GRAPH, include_recording: true }),
       undefined,
     );
     postSpy.mockRestore();

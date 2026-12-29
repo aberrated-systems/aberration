@@ -10,12 +10,15 @@ from off_key_core.db.models import User
 from off_key_core.schemas.components import GraphReplayCreate
 from off_key_domain.services.components.graph_inputs import Column, GraphInputs
 from off_key_domain.services.components.graph_runs import GraphRunAccess
+from off_key_domain.services.components.graph_validation import GraphArtifacts
 from off_key_domain.services.components.library import ComponentLibrary
 from off_key_domain.services.components.sandbox import Ran
 
+READING = {"source": "plant", "entity": "oven", "field": "temperature"}
 GRAPH = {
     "format": "aberration.graph/1",
-    "inputs": [{"id": "x", "reading": {}}],
+    "title": "Temperature",
+    "inputs": [{"id": "x", "reading": READING}],
     "nodes": [{"id": "a", "component": "rule@1", "digest": "sha256:" + "f" * 64}],
     "wires": [{"from": "x", "to": "a.x"}],
 }
@@ -38,7 +41,9 @@ async def replay(request, labels=None):
     library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
     library.session.add = Mock()
     library.session.add_all = Mock()
-    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+    library._resolve_graph_artifacts = AsyncMock(
+        return_value=GraphArtifacts({}, [], [])
+    )
     with (
         patch(
             "off_key_domain.services.components.graph_inputs._dataset_inputs",
@@ -78,7 +83,11 @@ async def test_inline_manifest_fingerprints_the_csv_without_raw_values(
 
 @pytest.mark.parametrize(
     ("bindings", "target"),
-    [({"x": ["sensor-a"]}, "sensor-a"), ({"x": ["sensor-b"]}, "sensor-b"), (None, "x")],
+    [
+        ({"x": ["sensor-a"]}, "sensor-a"),
+        ({"x": ["sensor-b"]}, "sensor-b"),
+        (None, "plant/oven/temperature"),
+    ],
 )
 async def test_inline_manifest_preserves_sensor_attribution(bindings, target):
     result = await replay(
@@ -185,7 +194,9 @@ async def test_replay_reports_the_revision_used_by_the_host_call(monkeypatch):
     library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
     library.session.add = Mock()
     library.session.add_all = Mock()
-    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+    library._resolve_graph_artifacts = AsyncMock(
+        return_value=GraphArtifacts({}, [], [])
+    )
     result = await library.replay_graph(
         GraphRunAccess(User(), True), GraphReplayCreate(graph=GRAPH, readings_csv=CSV)
     )
@@ -200,7 +211,9 @@ async def test_inline_replay_manifest_keeps_max_stale_ms():
     library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
     library.session.add = Mock()
     library.session.add_all = Mock()
-    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+    library._resolve_graph_artifacts = AsyncMock(
+        return_value=GraphArtifacts({}, [], [])
+    )
     result = await library.replay_graph(
         GraphRunAccess(User(), True),
         GraphReplayCreate(

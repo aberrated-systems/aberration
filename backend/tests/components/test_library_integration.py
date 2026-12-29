@@ -520,6 +520,35 @@ async def test_the_tick_limit_is_shared_by_every_input_before_loading(
     assert replay.json()["ticks"] == library.sandbox.replays[-1]["rows"] == 20
 
 
+async def test_template_validates_and_replays_unchanged_over_mcp(
+    library, graph_dataset
+):
+    transport = httpx2.ASGITransport(app=library.app)
+    async with (
+        add_mcp(library.app)(),
+        httpx2.AsyncClient(transport=transport, headers=library.headers["key"]) as http,
+        Client(
+            streamable_http_client("http://gateway/v1/mcp", http_client=http)
+        ) as mcp,
+    ):
+
+        async def call(name, arguments):
+            result = await mcp.call_tool(name, arguments)
+            assert not result.is_error, result.content
+            return json.loads(result.content[0].text)
+
+        [step] = await call("read_library", {"name": "slow-drift"})
+        template = await call(
+            "get_graph_template", {"component_id": step["id"], "bindings": {"x": "a"}}
+        )
+        request = template | {"dataset_id": graph_dataset["dataset_id"]}
+        check = await call("validate_graph", request)
+        assert check == {"valid": True, "input_widths": {"x": 1}, "warnings": []}
+        run = await call("replay_graph", request)
+        assert run["passed"] and run["ticks"] > 0
+        assert run["manifest"]["graph"] == template["graph"]
+
+
 async def test_graph_coverage_and_holdouts_over_http_and_mcp(library, graph_dataset):
     request = graph_dataset
     sessions = library.sessions
@@ -615,7 +644,12 @@ async def test_graph_coverage_and_holdouts_over_http_and_mcp(library, graph_data
 async def test_history_coverage_distinguishes_the_request_from_retained_values(
     library, graph
 ):
-    graph["inputs"] = [{"id": "x", "reading": {"field": "temperature"}}]
+    graph["inputs"] = [
+        {
+            "id": "x",
+            "reading": {"source": "plant", "entity": "oven", "field": "temperature"},
+        }
+    ]
     by = library.headers["key"]
     async with asgi_client(library.app) as client:
         response = await client.post(
@@ -696,7 +730,12 @@ async def test_inline_coverage_respects_empty_rows_and_early_failure(library, gr
 async def test_graph_run_reopens_after_source_changes_and_replays_identical_inputs(
     library, graph, monkeypatch
 ):
-    graph["inputs"] = [{"id": "x", "reading": {"field": "temperature"}}]
+    graph["inputs"] = [
+        {
+            "id": "x",
+            "reading": {"source": "plant", "entity": "oven", "field": "temperature"},
+        }
+    ]
     bindings = {"x": ["oven/temperature"]}
     monkeypatch.setenv("OFF_KEY_REVISION", "original-build")
     by, other = library.headers["key"], library.headers["other key"]
@@ -752,7 +791,7 @@ async def test_graph_run_reopens_after_source_changes_and_replays_identical_inpu
             assert (
                 await client.get(f"{url}/recording", params=bad, headers=other)
             ).status_code == 422
-        wrong = graph | {"inputs": [{"id": "y", "reading": {}}]}
+        wrong = graph | {"inputs": [graph["inputs"][0] | {"id": "y"}]}
         assert (
             await client.post(f"{url}/replay", json={"graph": wrong}, headers=other)
         ).status_code == 422

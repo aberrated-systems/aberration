@@ -342,9 +342,9 @@ export function GraphComposer() {
           }),
         );
         const payload = ticks
-          ? { graph: graph as unknown as Record<string, unknown>, readings_csv: ticksToReadingsCsv(graph, ticks), include_recording: true }
+          ? { graph, readings_csv: ticksToReadingsCsv(graph, ticks), include_recording: true }
           : boundAll
-            ? { graph: graph as unknown as Record<string, unknown>, bindings: effectiveStartBindings, days: 7, include_recording: true }
+            ? { graph, bindings: effectiveStartBindings, days: 7, include_recording: true }
             : null;
         if (!payload) {
           throw new Error(

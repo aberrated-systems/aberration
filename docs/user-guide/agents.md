@@ -104,7 +104,9 @@ reading IDs from `list_readings`. Replace the example IDs with yours.
 }
 ```
 
-Pass the result directly to `replay_graph`. It includes a pinned graph with
+Pass the result to [`validate_graph`](../reference/backend-api.md#check-a-graph-before-replay).
+Read any warnings, then pass the same arguments to `replay_graph`.
+The template includes a pinned graph with
 default settings and a list of reading IDs for each input in `bindings`.
 The graph's `reading` fields label each input. The separate `bindings` select
 the recorded values. The template connects one reading to each `value` or

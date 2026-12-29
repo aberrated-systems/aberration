@@ -268,6 +268,7 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 | `GET` | `/components/template` | Starter `src/lib.rs`, WIT contract and sandbox host rules | — |
 | `GET` | `/components/host-models` | Host-backed built-in components (`timestral-forecaster@0.1.0`, `window-scorer@0.1.0`) with digests and live inference readiness | — |
 | `POST` | `/components/host-models/download` | Trigger background weight download for a checkpoint on the forecast service (`202 Accepted`) | Body: `model` |
+| `POST` | `/components/validate-graph` | [Check a graph](#check-a-graph-before-replay) without running it | `graph`, `bindings`, optional `dataset_id` |
 | `POST` | `/components/replay-graph` | Replay a pinned `aberration.graph/1` graph and report [coverage](#graph-replay-coverage) and visible label metrics | `graph` with `bindings` and optional `dataset_id` or `days` (1 to 14), or `graph` with `readings_csv`. Optional `max_stale_ms`, `include_recording` and [`alarm_policy`](#comparing-alarm-episodes) |
 | `GET` | `/components/graph-runs/{run_id}` | Reopen a [saved run](#saved-graph-runs) with its pinned graph, input identity, runtime and result | `run_id` from a graph replay |
 | `GET` | `/components/graph-runs/{run_id}/recording` | Read a time slice of the recorded ports | Optional `start_ms`, `end_ms`, repeated `ports` and `limit` |
@@ -294,6 +295,41 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 A review applies to its requested `target`. Read `state`, `decided_by` and `note` for the decision or the reason a member still needs to decide. A component's `reviewed_for` lists approved targets. Shadow approval alone never grants live execution. The obsolete `stub` field has been removed.
 
 Promotion rules resolve by specificity (`+2` matching authoring `agent_id`, `+1` matching card `role`; fallback `ask`). When `level` is `reviewer` and `ANTHROPIC_API_KEY` is configured, `AnthropicComponentReviewer` audits the source and diff within size bounds, deferring to human `waiting` review if unconfigured or inconclusive.
+
+### Check a graph before replay
+
+Call `validate_graph` over MCP or send the same arguments to
+`POST /v1/components/validate-graph`. A successful check returns
+`valid: true`, `input_widths` by input ID and any `warnings`. The service
+only reads component artifacts, cards and optional dataset metadata.
+It never loads telemetry or labels, contacts a model, creates a dataset
+or saves a run. Members need the same permissions as for replay.
+
+- Include `format: "aberration.graph/1"`, `title`, `inputs`, `nodes` and
+  `wires`. Use a unique ID for each input and node.
+- Use `reading` for one value and `readings` for two or more. Each reading
+  is an object such as `{"source":"plant","entity":"oven","field":"temp"}`.
+  The replay CSV uses `x` for one value and `x[0]`, `x[1]`, … for several.
+- Supply `bindings` keyed by graph input ID. Each value is an array of
+  reading IDs in lane order, even for one reading. With `dataset_id`,
+  the server checks each series ID, name or original reading ID against
+  that dataset. Without it, the check covers binding shape only.
+- Each node needs `id`, `component` and `digest` as separate fields. Build
+  `component` from the name and the card's version, e.g. `rule@0.1.0`.
+  Copy `wasm_digest` into `digest` for a compiled component. For a
+  host-backed model, copy the component and digest from its host listing.
+- Wire a graph input or node output to each input port exactly once,
+  e.g. `{"from":"x","to":"rule.x"}`. The service checks for cycles,
+  inaccessible builds and mismatched pins. It uses available cards to
+  check versions, settings, port names, types and widths. For released
+  Wasm files without separate cards, a warning names the component whose
+  card the host will check at execution.
+
+Fix the indicated fields on a 422 response. A successful check leaves
+data availability, execution budgets, model readiness and component
+initialization to replay. Replay checks the graph before freezing or
+reopening inputs. The MCP tool checks it before creating a fault dataset.
+A runtime failure still returns a [saved run](#saved-graph-runs).
 
 ### Graph replay coverage
 
@@ -635,6 +671,7 @@ The gateway serves a stateless [Model Context Protocol](https://modelcontextprot
 | `read_library`, `download_host_model` | Browse compiled library components or host-backed models (`host_models=true`), inspect source/replays/promotions, and prefetch checkpoint weights | `GET /components`, `GET /components/{component_id}`, `GET /components/host-models`, `POST /components/host-models/download` |
 | `get_graph_template` | [Build a pinned graph](../user-guide/agents.md#build-a-first-graph-over-mcp) from a built WebAssembly component and one reading ID per input port | `GET /components/{component_id}` |
 | `get_component_template`, `write_component`, `replay_component`, `request_component_review` | Fetch the WIT/Rust template, compile a new component version in the sandbox, replay it to reach `tested`, and request `shadow` or `live` review | `GET /components/template`, `POST /components`, `POST /components/{id}/build`, `POST /components/{id}/replays`, `POST /components/{id}/reviews` |
+| `validate_graph` | [Check a graph and bindings](#check-a-graph-before-replay) without executing components or copying data | `POST /components/validate-graph` |
 | `replay_graph` | Replays a pinned multi-node `aberration.graph/1` component graph over recorded telemetry or a Dojo dataset; with `faults`, injects labelled synthetic faults first and returns label matches, recall and detection delay | `POST /dojo/datasets/history`, `POST /dojo/datasets/{dataset_id}/faults`, `POST /components/replay-graph` |
 | `get_graph_run`, `get_graph_run_recording`, `replay_graph_run` | Reopen a [saved graph run](#saved-graph-runs), inspect ports and compare on the identical frozen inputs | `GET /components/graph-runs/{run_id}`, `GET /components/graph-runs/{run_id}/recording`, `POST /components/graph-runs/{run_id}/replay` |
 | `create_monitor_review`, `get_monitor_review`, `recommend_monitor_action` | Hand off a [monitor review](#monitor-reviews), inspect evidence and recommend an action | `POST /components/monitor-reviews`, `GET /components/monitor-reviews/{review_id}`, `POST /components/monitor-reviews/{review_id}/recommendations` |

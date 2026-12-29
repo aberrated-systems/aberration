@@ -13,10 +13,12 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from itertools import chain
 from typing import Any
 from uuid import uuid4
 
 from off_key_core.components import (
+    HOST_BUILTINS,
     graph_uses_remote_models,
     handle_host_call,
 )
@@ -35,6 +37,11 @@ from off_key_core.db.models import (
     User,
 )
 from off_key_core.schemas.alarm_review import AlarmPolicy
+from off_key_core.schemas.component_graph import (
+    GraphDocument,
+    check_bindings,
+    input_widths,
+)
 from off_key_core.schemas.components import (
     BuildView,
     ComponentDraft,
@@ -45,6 +52,8 @@ from off_key_core.schemas.components import (
     GraphReplayView,
     GraphRunReplay,
     GraphRunView,
+    GraphValidationRequest,
+    GraphValidationView,
     LibraryComponentSummary,
     LibraryComponentView,
     PolicyRule,
@@ -59,7 +68,8 @@ from off_key_core.schemas.components import (
     VersionRef,
 )
 from off_key_core.utils.forecast_client import inference_router
-from sqlalchemy import delete, select
+from pydantic import TypeAdapter
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -68,9 +78,9 @@ from ...errors import ConflictError, NotFoundError, ValidationError
 from ..alarm_review import per_day
 from . import graph_runs
 from .experiments import replay_manifest
-from .graph_inputs import GraphInputs, history_query, load_graph_inputs
+from .graph_inputs import GraphInputs, dataset_series, history_query, load_graph_inputs
+from .graph_validation import GraphArtifacts, check_graph
 from .monitors import (
-    _graph_inputs,
     ensure_remote_models,
     required_artifacts,
     resolve_inference_urls,
@@ -88,6 +98,7 @@ from .reviewer import ComponentReviewer, ComponentReviewRequest
 from .sandbox import Sandbox, get_sandbox
 from .source_check import problems
 
+_GRAPH = TypeAdapter(GraphDocument)
 FUEL = 10_000_000
 
 DEFAULT_LEVEL = "ask"
@@ -559,9 +570,11 @@ class ComponentLibrary:
         return _replay(replay)
 
     async def _resolve_graph_artifacts(
-        self, caller: User | Agent, graph: dict[str, Any]
-    ) -> tuple[dict[str, bytes], list[str]]:
-        needed = required_artifacts(graph)
+        self, caller: User | Agent, graph: GraphDocument
+    ) -> GraphArtifacts:
+        needed = required_artifacts(dict(graph))
+        cards = {name: spec.card for name, spec in HOST_BUILTINS.items()}
+        warnings = []
         fallback_dir = get_component_settings().COMPONENT_LIBRARY_DIR
         artifacts: dict[str, bytes] = {}
         component_ids = []
@@ -569,33 +582,62 @@ class ComponentLibrary:
             local = released_artifact(fallback_dir, name, digest)
             if local is not None:
                 artifacts[name] = local
-                continue
-            stmt = (
-                select(LibraryComponent)
-                .where(
-                    LibraryComponent.name == name,
-                    LibraryComponent.wasm_digest == digest,
-                    LibraryComponent.build_state == "built",
-                    LibraryComponent.wasm.is_not(None),
+                warnings.append(
+                    f"The host checks the version, settings and ports of {name} "
+                    "at replay. The release includes no separate card."
                 )
-                .limit(1)
+                continue
+            stmt = select(LibraryComponent).where(
+                LibraryComponent.name == name,
+                LibraryComponent.wasm_digest == digest,
+                LibraryComponent.build_state == "built",
+                LibraryComponent.wasm.is_not(None),
             )
+            if isinstance(caller, Agent):
+                stmt = stmt.where(
+                    or_(
+                        LibraryComponent.stage != "draft",
+                        LibraryComponent.agent_id == caller.id,
+                    )
+                )
+            stmt = stmt.order_by(LibraryComponent.version.desc()).limit(1)
             row = (await self.session.execute(stmt)).scalar_one_or_none()
             if row is None or row.wasm is None or not visible(caller, row):
                 raise ValidationError(
-                    f"Component {name!r} ({digest}) is not built or not visible to you."
+                    f"No visible build of {name!r} matches this digest. "
+                    "Use the wasm_digest of a built component you can read."
                 )
             if artifact_digest(row.wasm) != digest:
                 raise ValidationError(f"Component {name!r} digest mismatch.")
+            if row.card is None:
+                raise ValidationError(f"Component {name!r} has no built card.")
+            cards[name] = row.card
             artifacts[name] = row.wasm
             component_ids.append(row.id)
-        return artifacts, component_ids
+        check_graph(graph, cards)
+        return GraphArtifacts(artifacts, component_ids, warnings)
+
+    async def validate_graph(
+        self, access: graph_runs.GraphRunAccess, request: GraphValidationRequest
+    ) -> GraphValidationView:
+        access.check_dataset(request.dataset_id)
+        resolved = await self._resolve_graph_artifacts(access.caller, request.graph)
+        if request.dataset_id is not None:
+            await dataset_series(
+                self.session,
+                request.dataset_id,
+                chain.from_iterable(request.bindings.values()),
+            )
+        return GraphValidationView(
+            input_widths=input_widths(request.graph), warnings=resolved.warnings
+        )
 
     async def replay_graph(
         self, access: graph_runs.GraphRunAccess, request: GraphReplayCreate
     ) -> GraphReplayView:
         """Replay a pinned `aberration.graph/1` on history, a dataset, or inline CSV."""
         access.check_dataset(request.dataset_id)
+        resolved = await self._resolve_graph_artifacts(access.caller, request.graph)
         max_ticks = get_component_settings().COMPONENT_REPLAY_TICKS
         inputs = await load_graph_inputs(self.session, request, max_ticks, _now())
         if request.dataset_id:
@@ -611,7 +653,8 @@ class ComponentLibrary:
         )
         return await self._execute_graph(
             access.caller,
-            request.graph,
+            dict(request.graph),
+            resolved,
             snapshot,
             inputs,
             csv,
@@ -671,17 +714,25 @@ class ComponentLibrary:
         self, access: graph_runs.GraphRunAccess, run_id: str, request: GraphRunReplay
     ) -> GraphReplayView:
         run, snapshot = await self.require_graph_run(access, run_id)
-        graph = run.graph if request.graph is None else request.graph
-        if _graph_inputs(graph) != _graph_inputs(run.graph):
+        try:
+            original = _GRAPH.validate_python(run.graph)
+            if snapshot.bindings is not None:
+                check_bindings(original, snapshot.bindings)
+        except ValueError as exc:
+            raise ValidationError(f"Invalid frozen graph or bindings. {exc}") from exc
+        graph = request.graph or original
+        if list(input_widths(graph).items()) != list(input_widths(original).items()):
             raise ValidationError(
                 "Keep the original graph's input IDs, order and widths."
             )
+        resolved = await self._resolve_graph_artifacts(access.caller, graph)
         inputs, csv, times = await graph_runs.thaw_inputs(self.session, snapshot)
         if snapshot.dataset_id:
             inputs.validate_dataset(graph)
         return await self._execute_graph(
             access.caller,
-            graph,
+            dict(graph),
+            resolved,
             snapshot,
             inputs,
             csv,
@@ -694,6 +745,7 @@ class ComponentLibrary:
         self,
         caller: User | Agent,
         graph: dict[str, Any],
+        resolved: GraphArtifacts,
         snapshot: GraphRunSnapshot,
         inputs: GraphInputs,
         csv: str,
@@ -703,7 +755,6 @@ class ComponentLibrary:
         source_run_id: str | None = None,
         include_recording: bool = False,
     ) -> GraphReplayView:
-        artifacts, component_ids = await self._resolve_graph_artifacts(caller, graph)
         model_revisions: dict[str, str | None] = {}
         host_call_handler = None
         if graph_uses_remote_models(graph):
@@ -723,7 +774,7 @@ class ComponentLibrary:
         await self.session.commit()
         ran = await self.sandbox.replay_graph(
             graph,
-            artifacts,
+            resolved.wasm,
             csv,
             FUEL,
             host_call_handler=host_call_handler,
@@ -798,7 +849,7 @@ class ComponentLibrary:
             lines,
             source_run_id=source_run_id,
             graph=graph,
-            component_ids=component_ids,
+            component_ids=resolved.component_ids,
             requested_by=_author(caller)[2],
             agent_id=caller.id if isinstance(caller, Agent) else None,
             fuel=FUEL,

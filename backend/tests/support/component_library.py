@@ -56,7 +56,7 @@ CARD = {
     "category": "drift",
     "version": "0.1.0",
     "inputs": [
-        {"name": "x", "description": "", "type": "value", "shape": "per-feature"}
+        {"name": "x", "description": "", "type": "features", "shape": "per-feature"}
     ],
     "outputs": [
         {
@@ -67,7 +67,12 @@ CARD = {
         },
         {"name": "fired", "description": "", "type": "event", "shape": "per-feature"},
     ],
-    "settings": [],
+    "settings": [
+        {
+            "name": "threshold",
+            "kind": {"number": {"min": -100, "max": 100, "default": 4}},
+        }
+    ],
     "learns": False,
 }
 
@@ -236,7 +241,16 @@ async def graph(library, monkeypatch):
         built = await client.post(f"{PATH}/{draft['id']}/build", headers=by)
     return {
         "format": "aberration.graph/1",
-        "inputs": [{"id": "x", "readings": [{"field": "a"}, {"field": "b"}]}],
+        "title": "Slow drift",
+        "inputs": [
+            {
+                "id": "x",
+                "readings": [
+                    {"source": "plant", "entity": "motor", "field": name}
+                    for name in ("a", "b")
+                ],
+            }
+        ],
         "nodes": [
             {
                 "id": "rule",

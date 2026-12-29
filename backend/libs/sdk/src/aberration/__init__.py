@@ -23,6 +23,7 @@ import httpx
 
 from aberration.api import (
     AlarmPolicy,
+    GraphDocument,
     GraphReplayCreate,
     GraphReplayView,
     Measurement,
@@ -184,7 +185,7 @@ class Client(Operations):
 
     def replay_graph(
         self,
-        graph: dict[str, Any],
+        graph: GraphDocument,
         bindings: Mapping[str, list[str]],
         *,
         days: int = 7,

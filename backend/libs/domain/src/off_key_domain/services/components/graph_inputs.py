@@ -1,12 +1,14 @@
 """Load bounded graph inputs and account for what reached the host."""
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from off_key_core.db.dojo import DojoDataset, DojoPoint, DojoSeries
 from off_key_core.db.models import Telemetry
+from off_key_core.schemas.component_graph import GraphDocument, input_widths
 from off_key_core.schemas.components import (
     GraphReplayCoverage,
     GraphReplayCreate,
@@ -19,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import NotFoundError, ValidationError
 from ..dojo.labels import dataset_labels
-from .monitors import _graph_inputs, _validate_graph_inputs
 from .replay_limits import validate_dataset_replay
 from .replays import input_columns, readings_csv, replay_window
 
@@ -63,10 +64,10 @@ class GraphInputs:
     labels: list[tuple[int, int]] | None = None
     inline_times: list[int] | None = None
 
-    def validate_dataset(self, graph: dict[str, Any]) -> None:
+    def validate_dataset(self, graph: GraphDocument) -> None:
         validate_dataset_replay(
             graph,
-            _graph_inputs(graph),
+            list(input_widths(graph).items()),
             {name: col.values for name, col in self.columns.items()},
         )
 
@@ -201,12 +202,10 @@ async def _load_column(
     )
 
 
-async def _dataset_inputs(
-    session: AsyncSession,
-    dataset_id: str,
-    bindings: dict[str, str],
-    limit: int,
-) -> GraphInputs:
+async def dataset_series(
+    session: AsyncSession, dataset_id: str, refs: Iterable[str]
+) -> tuple[DojoDataset, dict[str, str]]:
+    """Resolve bindings from metadata without touching observations or labels."""
     dataset = await session.get(DojoDataset, dataset_id)
     if dataset is None:
         raise NotFoundError(f"No Dojo dataset {dataset_id}")
@@ -219,12 +218,23 @@ async def _dataset_inputs(
         for ref in (row.id, row.name, row.reading_id)
         if ref
     }
-    columns = {}
-    for name, ref in bindings.items():
+    for ref in refs:
         if ref not in by_ref:
             raise ValidationError(
-                f"Dataset {dataset.id} has no series matching {ref!r}."
+                f"Dataset {dataset.id} has no series matching binding {ref!r}."
             )
+    return dataset, by_ref
+
+
+async def _dataset_inputs(
+    session: AsyncSession,
+    dataset_id: str,
+    bindings: dict[str, str],
+    limit: int,
+) -> GraphInputs:
+    dataset, by_ref = await dataset_series(session, dataset_id, bindings.values())
+    columns = {}
+    for name, ref in bindings.items():
         columns[name] = await _load_column(session, ref, limit, series_id=by_ref[ref])
         limit -= len(columns[name].values)
     labels = [
@@ -303,17 +313,10 @@ async def load_graph_inputs(
     tick_limit: int,
     end: datetime,
 ) -> GraphInputs:
+    expected = list(input_widths(request.graph).items())
     if request.readings_csv is not None:
-        if request.dataset_id is not None:
-            raise ValidationError("Pass either readings_csv or dataset_id, not both.")
-        return parse_inline_readings_csv(
-            request.readings_csv, _graph_inputs(request.graph), tick_limit
-        )
-    if not request.bindings:
-        raise ValidationError(
-            "Provide reading bindings or inline readings_csv to replay."
-        )
-    expected = _validate_graph_inputs(request.graph, request.bindings)
+        return parse_inline_readings_csv(request.readings_csv, expected, tick_limit)
+    assert request.bindings is not None
     bindings = {
         name: ref
         for key, width in expected
