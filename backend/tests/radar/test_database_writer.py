@@ -936,7 +936,7 @@ async def test_fail_pipeline_run_persists_failed_status_for_component_graph():
     )
     writer._checkpoint_service_id = "mon-cg-fail"
     writer._checkpoint_signature = "sig-1"
-    session.scalar = AsyncMock(return_value="sig-1")
+    session.scalar = AsyncMock(side_effect=["sig-1", None])
 
     await writer.fail_pipeline_run("Wasm component trapped")
 

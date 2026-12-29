@@ -111,17 +111,20 @@ Use these settings exclusively on an isolated demo deployment; see [Public demo]
 
 ## Component sandbox
 
-`core` compiles and replays custom Rust WebAssembly components inside unshared Linux user, network, mount and PID namespaces (`unshare` + `chroot`). When `COMPONENTS_DIR`, `COMPONENT_BUILD_DIR` or `COMPONENT_HOST` is unset, `core` still serves prebuilt components from `COMPONENT_LIBRARY_DIR` and returns `503` on new source builds.
+The [optional component worker](../operations/deployment-modes.md#component-builds-and-replays) compiles and replays inside isolated Linux namespaces. Set the socket only in Core. With no socket, a native Core process can execute locally if it has the complete worker toolchain and passes the same isolation check. Without either capability, server builds and replays return `503`. Set execution timeouts consistently on both sides.
 
 | Variable | Development default | Purpose / validation |
 | --- | --- | --- |
 | `COMPONENT_LIBRARY_DIR` | `components/release` | Directory of trusted built-in `.wasm` artifacts (`/usr/local/share/aberration/components` inside `core` and `mqtt-radar` images) |
-| `COMPONENTS_DIR` | Unset | Path to `components/` (`wit/component.wit`, `guest/`, `template/` and offline `Cargo.lock`) |
+| `COMPONENT_SANDBOX_SOCKET` | Unset | Core's Unix socket path for all sandbox operations. A configured socket failure never falls back to local execution |
+| `COMPONENT_SANDBOX_DIR` | Unset | Compose overlay input for the host directory containing only `worker.sock` |
+| `COMPONENT_SANDBOX_GID` | Unset | Compose overlay input for the numeric group allowed to connect to the socket |
+| `COMPONENTS_DIR` | Unset | Full `components/` workspace on the worker. Core images set this to `/usr/local/share/aberration/sdk` for the template and WIT contract |
 | `COMPONENT_BUILD_DIR` | Unset | Persistent writable build cache directory enabling sub-second incremental Rust rebuilds |
 | `COMPONENT_HOST` | Unset | Path to the `aberration-host` Wasmtime runner binary (`/usr/local/bin/aberration-host` in `components/Dockerfile`) |
 | `COMPONENT_BUILD_SECONDS` | `90` | Wall-clock timeout in seconds per sandbox `cargo build` |
 | `COMPONENT_REPLAY_SECONDS` | `30` | Wall-clock timeout in seconds per sandbox component or graph replay |
-| `COMPONENT_REPLAY_TICKS` | `200000` | Maximum recent ticks evaluated in a single sandbox replay |
+| `COMPONENT_REPLAY_TICKS` | `200000` | Maximum inline CSV ticks or total bound input values per replay. History selects recent values. Oversized Dojo inputs are rejected. |
 | `COMPONENT_BUILD_MEMORY_MB` | `3072` | Virtual address-space ceiling (MiB) per build subprocess (size container memory limit above this value when enabling live builds) |
 
 ## PostgreSQL and TimescaleDB

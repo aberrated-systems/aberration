@@ -173,6 +173,9 @@ class LibraryComponentSummary(BaseModel):
 class FiredAt(BaseModel):
     time: int = Field(description="Milliseconds since the epoch.")
     port: str
+    lane: int = Field(default=0, ge=0, description="Zero-based feature index.")
+    evidence_from: int | None = None
+    evidence_to: int | None = None
     reason: str
     strength: float | None
     attributions: list[FeatureAttribution] = Field(
@@ -324,7 +327,36 @@ class GraphReplayLabels(BaseModel):
     recall: float | None
 
 
+class GraphReplayManifest(BaseModel):
+    """The executed graph, input fingerprints and runtime observed during replay."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    format: Literal["aberration.experiment/1"] = "aberration.experiment/1"
+    graph: dict[str, Any]
+    graph_digest: str | None = Field(
+        description="Canonical graph digest from the recording header, when available."
+    )
+    host: str | None
+    core_revision: str | None
+    source: Literal["inline", "dataset", "history"]
+    dataset_id: str | None
+    bindings: dict[str, list[str]] | None
+    input_digest: str = Field(
+        description="SHA-256 of the exact UTF-8 CSV given to the host."
+    )
+    labels_digest: str | None = Field(
+        description="Digest of visible label intervals overlapping the replay window."
+    )
+    max_stale_ms: int | None
+    fuel: int
+    model_revisions: dict[str, str | None] = Field(
+        description="Model IDs and revisions returned by successful inference calls."
+    )
+
+
 class GraphReplayView(BaseModel):
+    manifest: GraphReplayManifest
     ticks: int
     passed: bool = Field(description="Whether every tick ran without a failure.")
     failure: ReplayFailure | None
@@ -450,9 +482,6 @@ class PromotionView(BaseModel):
     decided_by: str | None
     replay_id: str | None
     note: str | None
-    stub: str | None = Field(
-        default=None, description="What this step does not do yet, in plain words."
-    )
     created_at: datetime
     decided_at: datetime | None
 

@@ -344,8 +344,7 @@ class RadarOrchestrationService:
         """Reuse a matching live workload or clear a stale row before recreation."""
         if existing_service.stop_requested_at is not None:
             raise ValueError(
-                f"RADAR service '{service_name}' is stopping after a "
-                "collection change. "
+                f"RADAR service '{service_name}' is stopping. "
                 "Wait for it to stop before restarting."
             )
         service_id, workload_id = existing_service.id, existing_service.workload_id
@@ -501,17 +500,15 @@ class RadarOrchestrationService:
 
     async def retire_service(self, service: MonitoringService) -> bool:
         """Persist delete intent, remove the worker and purge the rows."""
+        service_id, workload_id = service.id, service.workload_id
+        fingerprint = service.config_fingerprint
         try:
             if service.desired_state != "deleted" or service.stop_requested_at is None:
                 mark_deleting(service)
-            service_id, workload_id = service.id, service.workload_id
             version = service.lifecycle_version
             await self.session.commit()
             removed_workload = await retire_workload(
-                self.workloads,
-                service_id,
-                workload_id,
-                service.config_fingerprint,
+                self.workloads, service_id, workload_id, fingerprint
             )
             await lock_execution_records(self.session, [service_id])
             current = await self.session.get(
@@ -526,6 +523,7 @@ class RadarOrchestrationService:
             if (
                 current.lifecycle_version != version
                 or current.desired_state != "deleted"
+                or current.workload_id != workload_id
             ):
                 await self.session.rollback()
                 return False
@@ -533,22 +531,20 @@ class RadarOrchestrationService:
             await self.session.commit()
             logger.info(
                 "Deleted RADAR service %s (workload_removed=%s)",
-                service.id,
+                service_id,
                 removed_workload,
             )
             return deleted_rows > 0
         except Exception as e:
             await self.session.rollback()
-            logger.error("Failed to delete RADAR service %s: %s", service.id, e)
+            logger.error("Failed to delete RADAR service %s: %s", service_id, e)
             return False
 
     async def delete_radar_service(self, service_id: str) -> bool:
         await lock_collection_configuration(self.session)
         await require_application_writes(self.session)
         cancelled_activation = await self._cancel_pipeline_activations(service_id)
-        stmt = select(MonitoringService).where(MonitoringService.id == service_id)
-        result = await self.session.execute(stmt)
-        service = result.scalars().first()
+        service = await find_service(self.session, service_id, for_update=True)
 
         if not service:
             if cancelled_activation:
@@ -577,16 +573,12 @@ class RadarOrchestrationService:
             activation.updated_at = datetime.now(UTC)
         return bool(affected)
 
-    async def stop_radar_service(
-        self, service_id: str, *, deployment_revision: str | None = None
-    ) -> bool:
+    async def stop_radar_service(self, service_id: str) -> bool:
         """Stop a monitor and remove its workload; False when there is none."""
         await lock_collection_configuration(self.session)
-        await require_application_writes(
-            self.session, deployment_revision=deployment_revision
-        )
+        await require_application_writes(self.session)
 
-        service = await find_service(self.session, service_id)
+        service = await find_service(self.session, service_id, for_update=True)
         if not service:
             logger.warning("No RADAR service found with id: %s", service_id)
             return False

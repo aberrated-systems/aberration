@@ -879,6 +879,10 @@ class FiredAt(TypedDict):
     # Milliseconds since the epoch.
     time: int
     port: str
+    # Zero-based feature index.
+    lane: int
+    evidence_from: NotRequired[int | None]
+    evidence_to: NotRequired[int | None]
     reason: str
     strength: float | None
     # Per-sensor attributions at this firing when produced by a multivariate model.
@@ -963,7 +967,30 @@ class GraphReplayLabels(TypedDict):
     recall: float | None
 
 
+class GraphReplayManifest(TypedDict):
+    """The executed graph, input fingerprints and runtime observed during replay."""
+
+    format: Literal["aberration.experiment/1"]
+    graph: dict[str, Any]
+    # Canonical graph digest from the recording header, when available.
+    graph_digest: str | None
+    host: str | None
+    core_revision: str | None
+    source: Literal["inline", "dataset", "history"]
+    dataset_id: str | None
+    bindings: dict[str, list[str]] | None
+    # SHA-256 of the exact UTF-8 CSV given to the host.
+    input_digest: str
+    # Digest of visible label intervals overlapping the replay window.
+    labels_digest: str | None
+    max_stale_ms: int | None
+    fuel: int
+    # Model IDs and revisions returned by successful inference calls.
+    model_revisions: dict[str, str | None]
+
+
 class GraphReplayView(TypedDict):
+    manifest: GraphReplayManifest
     ticks: int
     # Whether every tick ran without a failure.
     passed: bool
@@ -1598,8 +1625,6 @@ class PromotionView(TypedDict):
     decided_by: str | None
     replay_id: str | None
     note: str | None
-    # What this step does not do yet, in plain words.
-    stub: NotRequired[str | None]
     created_at: str
     decided_at: str | None
 

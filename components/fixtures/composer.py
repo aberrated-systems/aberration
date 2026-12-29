@@ -22,6 +22,7 @@ import io
 import json
 import math
 import random
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -195,6 +196,35 @@ def generate(release, browser, fixtures):
     (fixtures / "oven.recording.jsonl").write_text(recorded)
 
 
+def retain_previous_releases(current: Path, fresh: Path, *, check: bool) -> None:
+    """Keep exactly the approved builds that the current sources no longer produce."""
+    inventory = COMPONENTS / "released-builtins.txt"
+    released = set(inventory.read_text().splitlines())
+    active = {
+        f"{path.stem}.{hashlib.sha256(path.read_bytes()).hexdigest()}.wasm"
+        for path in fresh.glob("*.wasm")
+    }
+    for pin in sorted(released - active):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{64}\.wasm", pin):
+            raise SystemExit(f"Invalid built-in pin {pin!r} in {inventory}")
+        name, digest, _ = pin.split(".")
+        previous = current / pin
+        if not previous.is_file():
+            previous = current / f"{name}.wasm"
+        raw = previous.read_bytes() if previous.is_file() else None
+        if raw is None or hashlib.sha256(raw).hexdigest() != digest:
+            raise SystemExit(f"Missing or corrupt build. Restore {pin} in {current}.")
+        (fresh / pin).write_bytes(raw)
+
+    if new := sorted(active - released):
+        message = (
+            f"Add these lines to {inventory} when ready to release.\n" + "\n".join(new)
+        )
+        if check:
+            raise SystemExit(message)
+        print(message)
+
+
 def files(directory):
     return {
         p.relative_to(directory): p.read_bytes()
@@ -210,6 +240,7 @@ def main():
     outputs = [COMPONENTS / "release", COMPOSER / "builds", COMPOSER / "fixtures"]
     with TemporaryDirectory() as tmp:
         generate(*(Path(tmp) / path.name for path in outputs))
+        retain_previous_releases(outputs[0], Path(tmp) / "release", check=args.check)
         for path in outputs:
             generated = Path(tmp) / path.name
             if args.check:
@@ -219,6 +250,10 @@ def main():
                     )
             else:
                 shutil.copytree(generated, path, dirs_exist_ok=True)
+                if path == outputs[0]:
+                    for previous in path.glob("*.wasm"):
+                        if not (generated / previous.name).exists():
+                            previous.unlink()
 
 
 if __name__ == "__main__":

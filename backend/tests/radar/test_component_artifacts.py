@@ -5,12 +5,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from off_key_core.components.artifacts import required_components
 from off_key_core.db.base import Base
 from off_key_core.db.components import ComponentPromotion, LibraryComponent
-from off_key_radar.component_artifacts import (
-    materialize_graph_components,
-    required_components,
-)
+from off_key_radar.component_artifacts import materialize_graph_components
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 

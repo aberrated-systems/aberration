@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .monitor_intent import meant_to_run
 from .radar_launch import build_monitor_launch
 from .radar_workloads import RadarWorkloadManager, WorkloadEnded
-from .workload_identity import workload_labels
+from .workload_identity import has_labels, radar_identity_labels, workload_labels
 
 
 def _saved_launch(service: MonitoringService) -> MonitorLaunch:
@@ -55,6 +55,7 @@ class RadarLifecycleController:
             if failed:
                 raise RuntimeError("RADAR monitor failed; stop and restart it")
             return service
+        failed = service.operational_stage == "failed"
         try:
             launch = _saved_launch(service)
         except (ValueError, RuntimeError) as error:
@@ -71,8 +72,18 @@ class RadarLifecycleController:
         await self.session.commit()
 
         try:
-            workload = await self.workloads.ensure(launch)
-            await self.workloads.validate_started(workload)
+            if failed:
+                workload = await self.workloads.find(service_id)
+                if workload is None:
+                    raise RuntimeError("RADAR monitor failed; stop and restart it")
+                if not has_labels(workload, radar_identity_labels(launch)):
+                    raise RuntimeError(
+                        "Existing RADAR workload does not match its persisted intent"
+                    )
+                await self.workloads.check_started(workload.id)
+            else:
+                workload = await self.workloads.ensure(launch)
+                await self.workloads.validate_started(workload)
         except WorkloadEnded as error:
             await self._attach(launch, error.workload_id, ended=True)
             raise

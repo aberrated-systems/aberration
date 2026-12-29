@@ -176,6 +176,19 @@ describe("DynamicTelemetryChart", () => {
     expect(chartMock.disposed).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the last visibility change when a resize queues several for one chart", () => {
+    const { container } = render(renderChart(telemetry()));
+    const target = container.querySelector('[data-slot="card"]');
+    const hidden = { isIntersecting: false, target } as IntersectionObserverEntry;
+    const visible = { isIntersecting: true, target } as IntersectionObserverEntry;
+    const observer = {} as IntersectionObserver;
+
+    act(() => intersectionCallback?.([hidden, visible], observer));
+    expect(screen.getByRole("img")).toBeTruthy();
+    act(() => intersectionCallback?.([visible, hidden], observer));
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
   it("preserves an inspected viewport across polling and returns to live", async () => {
     const { rerender } = render(renderChart(telemetry()));
     showChart();

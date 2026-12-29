@@ -349,3 +349,92 @@ async def test_start_component_graph_monitor_rejects_mismatched_bindings(
                 await start_component_graph_monitor(session, req, fallback_dir=tmp_path)
     finally:
         engine.dispose()
+
+
+async def test_old_graph_pins_resolve_the_same_bytes_after_a_builtin_upgrade(
+    tmp_path, monkeypatch
+):
+    from off_key_core.config.components import get_component_settings
+    from off_key_core.db.models import User
+    from off_key_domain.services.components.library import ComponentLibrary
+    from off_key_domain.services.components.monitors import _verify_graph_components
+    from off_key_radar.component_artifacts import materialize_graph_components
+
+    release = tmp_path / "release"
+    release.mkdir()
+    original = (RELEASE_LIBRARY / "zscore-rule.wasm").read_bytes()
+    pin = _digest(original)
+    graph = _graph("zscore-rule", pin)
+    archived = release / f"zscore-rule.{pin[7:]}.wasm"
+    (release / "zscore-rule.wasm").write_bytes(b"later release")
+    archived.write_bytes(original)
+    monkeypatch.setenv("COMPONENT_LIBRARY_DIR", str(release))
+    get_component_settings.cache_clear()
+    engine, _, session_ctx = _sqlite_session()
+    try:
+        async with session_ctx() as session:
+            library = ComponentLibrary(session)
+            assert await library._resolve_graph_artifacts(User(), graph) == {
+                "zscore-rule": original
+            }
+            assert (
+                await _verify_graph_components(
+                    session, graph, shadow=False, fallback_dir=release
+                )
+                == []
+            )
+            result = await materialize_graph_components(
+                graph, tmp_path / "worker", fallback_dir=release
+            )
+            assert (result / "zscore-rule.wasm").read_bytes() == original
+
+            archived.write_bytes(b"wrong bytes under the right name")
+            with pytest.raises(ValidationError):
+                await library._resolve_graph_artifacts(User(), graph)
+            with pytest.raises(ValidationError):
+                await _verify_graph_components(
+                    session, graph, shadow=False, fallback_dir=release
+                )
+            with pytest.raises(RuntimeError, match="Missing component"):
+                await materialize_graph_components(
+                    graph, tmp_path / "missing", fallback_dir=release
+                )
+    finally:
+        get_component_settings.cache_clear()
+        engine.dispose()
+
+
+async def test_corrupt_database_artifact_cannot_replay_or_pass_admission(tmp_path):
+    from off_key_core.db.models import User
+    from off_key_domain.services.components.library import ComponentLibrary
+    from off_key_domain.services.components.monitors import _verify_graph_components
+
+    pin = _digest(b"approved code")
+    graph = _graph("custom", pin)
+    engine, sync_factory, session_ctx = _sqlite_session()
+    try:
+        with sync_factory() as session:
+            session.add(
+                LibraryComponent(
+                    id="row",
+                    name="custom",
+                    version=1,
+                    source="source",
+                    written_by="member",
+                    author_name="test",
+                    stage="tested",
+                    build_state="built",
+                    wasm=b"wrong",
+                    wasm_digest=pin,
+                )
+            )
+            session.commit()
+        async with session_ctx() as session:
+            with pytest.raises(ValidationError, match="digest mismatch"):
+                await ComponentLibrary(session)._resolve_graph_artifacts(User(), graph)
+            with pytest.raises(ValidationError, match="digest mismatch"):
+                await _verify_graph_components(
+                    session, graph, shadow=True, fallback_dir=tmp_path
+                )
+    finally:
+        engine.dispose()

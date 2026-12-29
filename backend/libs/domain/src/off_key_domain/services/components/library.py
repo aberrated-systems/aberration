@@ -19,9 +19,8 @@ from uuid import uuid4
 from off_key_core.components import (
     graph_uses_remote_models,
     handle_host_call,
-    is_host_builtin,
-    lookup_host_builtin,
 )
+from off_key_core.components.artifacts import artifact_digest, released_artifact
 from off_key_core.config.components import get_component_settings
 from off_key_core.db.dojo import DojoDataset, DojoLabel, DojoPoint, DojoSeries
 from off_key_core.db.models import (
@@ -54,37 +53,39 @@ from off_key_core.schemas.components import (
     VersionRef,
 )
 from off_key_core.utils.forecast_client import inference_router
+from off_key_core.utils.timestamps import as_utc
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ConflictError, NotFoundError, ValidationError
+from .experiments import replay_manifest
 from .monitors import (
     _graph_inputs,
-    _required_graph_nodes,
     _validate_graph_inputs,
     ensure_remote_models,
+    required_artifacts,
     resolve_inference_urls,
 )
-from .replays import PORT_NAME, failure, readings_csv, summarize, summarize_graph
+from .replay_limits import validate_dataset_replay
+from .replays import (
+    PORT_NAME,
+    failure,
+    graph_failure,
+    readings_csv,
+    summarize,
+    summarize_graph,
+)
 from .reviewer import ComponentReviewer, ComponentReviewRequest
 from .sandbox import Sandbox, get_sandbox
 from .source_check import problems
 
 FUEL = 10_000_000
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+MILLISECOND = timedelta(milliseconds=1)
 DEFAULT_LEVEL = "ask"
 NUMERIC_INPUTS = {"value", "features", "score", "p-value"}
 LISTED = 200
-STUBS = {
-    "reviewer": (
-        "No reviewer agent runs yet. Until one does, a member decides this "
-        "request as they would one that asks every time."
-    ),
-    "reviewed": (
-        "Reviewed is as far as a component goes for now: a monitor cannot run "
-        "library components until the graph host lands, so nothing reaches live."
-    ),
-}
 GUIDE = """\
 A component is one `src/lib.rs`: a type that implements `Component` (its \
 state), `card()`, `init` and `step`, and ends with `component!(Type);`. \
@@ -120,6 +121,10 @@ request_component_review hands it to the promotion policy."""
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _dataset_millis(timestamp: datetime) -> int:
+    return (as_utc(timestamp) - EPOCH) // MILLISECOND
 
 
 def version_string(version: int) -> str:
@@ -445,8 +450,8 @@ class ComponentLibrary:
                 )
             if port.get("type") not in NUMERIC_INPUTS:
                 raise ValidationError(
-                    f"Input {port.get('name')} takes {port.get('type')}, which no "
-                    "reading gives; replay it inside a graph once the graph host lands."
+                    f"Input {port.get('name')} takes {port.get('type')}. "
+                    "Connect a matching output and replay the graph."
                 )
         if change.bindings is not None and change.reading_id is not None:
             raise ValidationError("Give reading_id or bindings, not both.")
@@ -559,22 +564,14 @@ class ComponentLibrary:
     async def _resolve_graph_artifacts(
         self, caller: User | Agent, graph: dict[str, Any]
     ) -> dict[str, bytes]:
-        needed = _required_graph_nodes(graph)
+        needed = required_artifacts(graph)
         fallback_dir = get_component_settings().COMPONENT_LIBRARY_DIR
         artifacts: dict[str, bytes] = {}
         for name, digest in needed.items():
-            if lookup_host_builtin(name) is not None:
-                if is_host_builtin(name, digest):
-                    continue
-                raise ValidationError(
-                    f"Host built-in component {name!r} digest mismatch: {digest}"
-                )
-            local = fallback_dir / f"{name}.wasm"
-            if local.is_file():
-                raw = local.read_bytes()
-                if f"sha256:{sha256(raw).hexdigest()}" == digest:
-                    artifacts[name] = raw
-                    continue
+            local = released_artifact(fallback_dir, name, digest)
+            if local is not None:
+                artifacts[name] = local
+                continue
             stmt = (
                 select(LibraryComponent)
                 .where(
@@ -598,6 +595,8 @@ class ComponentLibrary:
                 raise ValidationError(
                     f"Component {name!r} ({digest}) is not built or not visible to you."
                 )
+            if artifact_digest(row.wasm) != digest:
+                raise ValidationError(f"Component {name!r} digest mismatch.")
             artifacts[name] = row.wasm
         return artifacts
 
@@ -611,7 +610,7 @@ class ComponentLibrary:
             .limit(limit)
         )
         return [
-            (int(timestamp.timestamp() * 1000), float(value))
+            (_dataset_millis(timestamp), float(value))
             for timestamp, value in reversed(rows.all())
             if value is not None and math.isfinite(value)
         ]
@@ -621,7 +620,7 @@ class ComponentLibrary:
         caller: User | Agent,
         dataset_id: str,
         column_specs: list[tuple[str, str]],
-        each: int,
+        budget: int,
     ) -> tuple[dict[str, list[tuple[int, float]]], list[tuple[int, int]] | None]:
         dataset = await self.session.get(DojoDataset, dataset_id)
         if dataset is None:
@@ -642,14 +641,22 @@ class ComponentLibrary:
             if series.reading_id:
                 by_ref[series.reading_id] = series
         columns: dict[str, list[tuple[int, float]]] = {}
+        remaining = budget
         for col_name, ref in column_specs:
             matched = by_ref.get(ref)
             if matched is None:
                 raise ValidationError(
                     f"Dataset {dataset.id} has no series matching {ref!r}."
                 )
-            columns[col_name] = await self._dataset_series_values(matched.id, each)
-            if not columns[col_name]:
+            values = await self._dataset_series_values(matched.id, remaining + 1)
+            if len(values) > remaining:
+                raise ValidationError(
+                    f"The bound series exceed the replay limit of {budget:,} values. "
+                    "Choose a smaller dataset or bind fewer readings."
+                )
+            remaining -= len(values)
+            columns[col_name] = values
+            if not values:
                 raise ValidationError(
                     f"Series {matched.name!r} in dataset {dataset.id} has no values."
                 )
@@ -668,10 +675,7 @@ class ComponentLibrary:
             .all()
         )
         intervals = [
-            (
-                int(label.start_at.timestamp() * 1000),
-                int(label.end_at.timestamp() * 1000),
-            )
+            (_dataset_millis(label.start_at), _dataset_millis(label.end_at))
             for label in labels
         ]
         return columns, intervals or None
@@ -768,12 +772,13 @@ class ComponentLibrary:
                 for input_id, width in expected_inputs
                 for idx, ref in enumerate(request.bindings[input_id])
             ]
-            each = max(max_ticks // max(len(column_specs), 1), 1)
             if request.dataset_id is not None:
                 columns, label_intervals = await self._load_dataset_columns(
-                    caller, request.dataset_id, column_specs, each
+                    caller, request.dataset_id, column_specs, max_ticks
                 )
+                validate_dataset_replay(request.graph, expected_inputs, columns)
             else:
+                each = max(max_ticks // max(len(column_specs), 1), 1)
                 columns = await self._load_history_columns(
                     column_specs, start, end, request.days, each
                 )
@@ -783,6 +788,7 @@ class ComponentLibrary:
                 max_stale_ms=request.max_stale_ms,
             )
 
+        model_revisions: dict[str, str | None] = {}
         host_call_handler = None
         if graph_uses_remote_models(request.graph):
             primary_url, gpu_url = resolve_inference_urls()
@@ -796,7 +802,7 @@ class ComponentLibrary:
             )
             client = inference_router(url=primary_url, gpu_url=gpu_url)
             host_call_handler = lambda msg: handle_host_call(  # noqa: E731
-                msg, client, retryable_unavailable=False
+                msg, client, observed_revisions=model_revisions
             )
         await self.session.commit()
         ran = await self.sandbox.replay_graph(
@@ -806,14 +812,21 @@ class ComponentLibrary:
             FUEL,
             host_call_handler=host_call_handler,
         )
+        failed = graph_failure(ran.lines, times, ran.failure)
+        labels = [
+            (start_ms, end_ms)
+            for start_ms, end_ms in label_intervals or ()
+            if times and start_ms <= times[-1] and end_ms >= times[0]
+        ]
         summary = summarize_graph(
             ran.lines,
-            labels=label_intervals,
+            labels=labels if failed is None else None,
             graph=request.graph,
             bindings=request.bindings,
         )
-        failed = summary["stopped"] or failure(ran.failure)
+        failed = summary["stopped"] or failed
         ticks = summary["ticks"]
+        passed = failed is None and ticks == len(times) and bool(times)
         actual_start = datetime.fromtimestamp(times[0] / 1000, UTC) if times else start
         actual_end = datetime.fromtimestamp(times[-1] / 1000, UTC) if times else end
         span_days = max((actual_end - actual_start).total_seconds() / 86400.0, 0.0)
@@ -825,12 +838,12 @@ class ComponentLibrary:
         return GraphReplayView.model_validate(
             {
                 "ticks": ticks,
-                "passed": failed is None and ticks == len(times) and bool(times),
+                "passed": passed,
                 "failure": failed,
                 "fired_count": summary["fired_count"],
                 "fired_per_day": (
                     round(summary["fired_count"] / span_days, 3)
-                    if span_days > 0
+                    if passed and span_days > 0
                     else None
                 ),
                 "fired": summary["fired"],
@@ -838,9 +851,12 @@ class ComponentLibrary:
                 "start": actual_start,
                 "end": actual_end,
                 "seconds": round(ran.seconds, 3),
-                "label_evaluation": summary["label_evaluation"],
+                "label_evaluation": summary["label_evaluation"] if passed else None,
                 "peak_attributions": summary["peak_attributions"],
                 "recording": recording_ndjson,
+                "manifest": replay_manifest(
+                    request, csv, ran.lines, labels, model_revisions, FUEL
+                ),
             }
         )
 
@@ -890,6 +906,10 @@ class ComponentLibrary:
                 state = "approved" if outcome.decision == "approve" else "declined"
                 decided_by = outcome.decided_by
                 decided_at = _now()
+        elif level == "reviewer":
+            note = ((note + "\n\n") if note else "") + (
+                "Automated review is unavailable. A member must decide this request."
+            )
         promotion = ComponentPromotion(
             component_id=row.id,
             from_stage=row.stage,
@@ -1044,29 +1064,7 @@ def _diff(parent: LibraryComponent | None, row: LibraryComponent) -> str | None:
 
 
 def _promotion(item: ComponentPromotion) -> PromotionView:
-    stub = None
-    if item.level == "reviewer" and item.state == "waiting":
-        stub = STUBS["reviewer"]
-    elif item.to_stage == "reviewed" and item.state == "approved":
-        stub = STUBS["reviewed"]
-    return PromotionView.model_validate(
-        {
-            "id": item.id,
-            "component_id": item.component_id,
-            "from_stage": item.from_stage,
-            "to_stage": item.to_stage,
-            "target": item.target,
-            "level": item.level,
-            "state": item.state,
-            "requested_by": item.requested_by,
-            "decided_by": item.decided_by,
-            "replay_id": item.replay_id,
-            "note": item.note,
-            "stub": stub,
-            "created_at": item.created_at,
-            "decided_at": item.decided_at,
-        }
-    )
+    return PromotionView.model_validate(item, from_attributes=True)
 
 
 def _replay(item: ComponentReplay) -> ReplayView:

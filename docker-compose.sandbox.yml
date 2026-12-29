@@ -1,0 +1,14 @@
+# Opt in only on a Linux host running the sealed worker.
+services:
+  core:
+    environment:
+      COMPONENT_SANDBOX_SOCKET: /run/aberration-sandbox/worker.sock
+    group_add:
+      - "${COMPONENT_SANDBOX_GID:?Set the numeric group ID of the sandbox socket}"
+    volumes:
+      - type: bind
+        source: "${COMPONENT_SANDBOX_DIR:?Set the worker socket directory}"
+        target: /run/aberration-sandbox
+        read_only: true
+        bind:
+          create_host_path: false

@@ -7,13 +7,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class ComponentSettings(BaseSettings):
     """Where the server builds and replays components that agents write.
 
-    Without a components directory and a writable build directory, the library
-    still lists and reads components, and refuses to build them.
+    A configured worker owns all builds and replays. Otherwise this process
+    needs the local toolchain and a writable build directory.
     """
 
     model_config = SettingsConfigDict(case_sensitive=True, extra="ignore", frozen=True)
 
     COMPONENT_LIBRARY_DIR: Path = Path("components/release")
+    COMPONENT_SANDBOX_SOCKET: Path | None = None
     # The repository's `components/`: guest crate, WIT contract and lock file.
     COMPONENTS_DIR: Path | None = None
     # Kept between builds, so a change to a draft rebuilds in under a second.

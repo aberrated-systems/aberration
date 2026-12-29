@@ -87,7 +87,8 @@ export function parseRecording(text: string): Recording {
   return { header: header as RecordingHeader, ticks, failure };
 }
 
-const isEvent = (value: SingleValue): value is EventValue => !!value && typeof value === "object" && "reason" in value;
+const isEvent = (value: SingleValue): value is EventValue =>
+  !!value && typeof value === "object" && typeof value.reason === "string" && isNumber(value.strength);
 
 /** Whether something fired on this port at this tick: an event or alarm on any of its features. */
 export const fired = (value: PortValue | undefined) =>
@@ -100,10 +101,15 @@ export function firings(recording: Recording, ref: string): number[] {
   return found;
 }
 
-/** Every tick at which any port fired, in order. */
-export function anyFirings(recording: Recording): number[] {
+/** Navigate each firing tick once, even when several terminal lanes fired. */
+export function anyFirings(recording: Recording, wires: Graph["wires"]): number[] {
+  const wired = new Set(wires.map(wire => wire.from));
   const found: number[] = [];
-  recording.ticks.forEach((tick, index) => { if (Object.values(tick.ports).some(fired)) found.push(index); });
+  recording.ticks.forEach((tick, index) => {
+    if (Object.entries(tick.ports).some(([port, value]) => port.includes(".") && !wired.has(port) && fired(value))) {
+      found.push(index);
+    }
+  });
   return found;
 }
 

@@ -2,20 +2,18 @@
 
 import asyncio
 import contextlib
-import hashlib
 import os
-import re
 from pathlib import Path
 from typing import Any
 
-from off_key_core.components import (
-    graph_remote_models,
-    is_host_builtin,
-    lookup_host_builtin,
+from off_key_core.components import graph_remote_models
+from off_key_core.components.artifacts import (
+    monitor_artifact,
+    released_artifact,
+    required_components,
 )
 from off_key_core.config.components import get_component_settings
 from off_key_core.db.collection_runtime import read_collection_runtime
-from off_key_core.db.components import ComponentPromotion, LibraryComponent
 from off_key_core.db.models import Agent, User
 from off_key_core.schemas.components import (
     ComponentGraphExecutionConfig,
@@ -30,16 +28,10 @@ from off_key_core.utils.forecast_client import (
     inference_router,
 )
 from off_key_core.utils.mqtt_topics import derive_monitoring_sensor_keys
-from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ValidationError
 from ..orchestration.radar import RadarOrchestrationService
-
-COMPONENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-LIVE_STAGES = ("reviewed", "live")
-SHADOW_STAGES = ("tested", "reviewed", "live")
 
 
 def _graph_input_width(entry: Any) -> tuple[str, int]:
@@ -88,42 +80,11 @@ def _validate_graph_inputs(
     return expected
 
 
-def _required_graph_nodes(graph: dict[str, Any]) -> dict[str, str]:
-    nodes = graph.get("nodes")
-    if not isinstance(nodes, list) or not nodes:
-        raise ValidationError("Component graph must declare at least one node")
-    needed: dict[str, str] = {}
-    for node in nodes:
-        if not isinstance(node, dict):
-            raise ValidationError("Each component graph node must be an object")
-        spec = node.get("component")
-        digest = node.get("digest")
-        if not isinstance(spec, str) or "@" not in spec:
-            raise ValidationError(f"Invalid component specifier: {spec!r}")
-        name = spec.split("@", 1)[0]
-        if not COMPONENT_NAME_RE.match(name):
-            raise ValidationError(f"Invalid component name: {name!r}")
-        if not isinstance(digest, str) or not DIGEST_RE.match(digest):
-            raise ValidationError(
-                f"Component {name!r} must carry a pinned sha256 digest"
-            )
-        previous = needed.get(name)
-        if previous is not None and previous != digest:
-            raise ValidationError(
-                f"Component {name!r} is referenced with conflicting digests"
-            )
-        needed[name] = digest
-    return needed
-
-
-def _has_local_artifact(fallback_dir: Path | None, name: str, digest: str) -> bool:
-    if fallback_dir is None:
-        return False
-    path = fallback_dir / f"{name}.wasm"
-    if not path.is_file():
-        return False
-    actual = f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
-    return actual == digest
+def required_artifacts(graph: dict[str, Any]) -> dict[str, str]:
+    try:
+        return required_components(graph)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
 def resolve_inference_urls() -> tuple[str, str]:
@@ -181,7 +142,7 @@ async def _verify_graph_components(
     shadow: bool,
     fallback_dir: Path | None = None,
 ) -> list[str]:
-    needed = _required_graph_nodes(graph)
+    needed = required_artifacts(graph)
     pending_models: list[str] = []
     if graph_remote_models(graph):
         primary_url, gpu_url = resolve_inference_urls()
@@ -193,43 +154,13 @@ async def _verify_graph_components(
         pending_models = await ensure_remote_models(
             graph, primary_url, gpu_url=gpu_url, fail_if_pending=False
         )
-    live_approved = exists(
-        select(ComponentPromotion.id).where(
-            ComponentPromotion.component_id == LibraryComponent.id,
-            ComponentPromotion.to_stage == "reviewed",
-            ComponentPromotion.target == "live",
-            ComponentPromotion.state == "approved",
-        )
-    )
     for name, digest in needed.items():
-        if lookup_host_builtin(name) is not None:
-            if is_host_builtin(name, digest):
-                continue
-            raise ValidationError(
-                f"Host built-in component {name!r} digest mismatch: {digest}"
-            )
-        if _has_local_artifact(fallback_dir, name, digest):
+        if released_artifact(fallback_dir, name, digest) is not None:
             continue
-        stage_condition = (
-            LibraryComponent.stage.in_(SHADOW_STAGES)
-            if shadow
-            else or_(
-                LibraryComponent.stage == "live",
-                (LibraryComponent.stage == "reviewed") & live_approved,
-            )
-        )
-        stmt = (
-            select(LibraryComponent.id)
-            .where(
-                LibraryComponent.name == name,
-                LibraryComponent.wasm_digest == digest,
-                LibraryComponent.build_state == "built",
-                stage_condition,
-                LibraryComponent.wasm.is_not(None),
-            )
-            .limit(1)
-        )
-        found = (await session.execute(stmt)).scalar_one_or_none()
+        try:
+            found = await monitor_artifact(session, name, digest, shadow=shadow)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
         if found is None:
             if shadow:
                 raise ValidationError(

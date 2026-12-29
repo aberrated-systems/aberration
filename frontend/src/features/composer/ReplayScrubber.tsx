@@ -13,8 +13,8 @@ const PACE = 20;
 export function ReplayScrubber({ recording, tick, events, onTick, notice, caption, attributions }: {
   recording: Recording;
   tick: number;
-  /** Ticks at which anything fired, in order. */
-  events: number[];
+  /** Terminal firing ticks, once the graph that made this recording is known. */
+  events?: number[];
   onTick: (tick: number) => void;
   notice?: string;
   /** Where the recording came from, when it was not opened as a file. */
@@ -34,17 +34,19 @@ export function ReplayScrubber({ recording, tick, events, onTick, notice, captio
     return () => window.clearTimeout(timer);
   }, [playing, tick, last, onTick]);
   const go = (at: number) => { setPlaying(false); onTick(at); };
-  const previous = [...events].reverse().find(at => at < tick);
-  const next = events.find(at => at > tick);
+  const previous = events?.slice().reverse().find(at => at < tick);
+  const next = events?.find(at => at > tick);
   const time = recording.ticks[tick]?.time;
-  const firedHere = events.includes(tick);
+  const firedHere = events?.includes(tick);
   const { failure } = recording;
   return <section className="cp-replay" aria-label="Replay">
     <div className="cp-replay-head">
       <strong>Replay</strong>
       {last >= 0 && <span className="cp-muted">Tick {tick + 1} of {recording.ticks.length}{time !== undefined && ` · ${TIME.format(time)}`}</span>}
       <span className="cp-muted">Recorded {TIME.format(recording.header.from)} to {TIME.format(recording.header.to)}</span>
-      <span className="cp-muted">{events.length} {events.length === 1 ? "tick" : "ticks"} where something fired</span>
+      <span className="cp-muted">{events
+        ? `${events.length} ${events.length === 1 ? "tick" : "ticks"} where something fired`
+        : "Event markers need the matching graph."}</span>
     </div>
     {caption && <p className="cp-muted">{caption}</p>}
     {notice && <p className="cp-replay-notice" role="status">{notice}</p>}
@@ -54,7 +56,7 @@ export function ReplayScrubber({ recording, tick, events, onTick, notice, captio
       <input type="range" min={0} max={last} value={tick} aria-label="Tick" aria-valuetext={`Tick ${tick + 1} of ${last + 1}${firedHere ? ", something fired" : ""}`}
         onChange={event => go(Number(event.target.value))} />
       <div className="cp-replay-marks" aria-hidden>
-        {events.map(at => <span key={at} style={{ left: `${(at / Math.max(last, 1)) * 100}%` }} />)}
+        {events?.map(at => <span key={at} style={{ left: `${(at / Math.max(last, 1)) * 100}%` }} />)}
       </div>
     </div>
     <div className="cp-replay-actions">

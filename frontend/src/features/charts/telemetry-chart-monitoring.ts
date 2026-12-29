@@ -96,7 +96,7 @@ const nonNegativeFloor = ({ min, max }: { min: number; max: number }): number =>
   (min >= 0 && min - (max - min) * 0.1 < 0 ? 0 : null) as number;
 
 /** The newest value, lifted off the line so the eye lands on where the reading is now. */
-function latestValueMark(points: ReadonlyArray<readonly [number, number | null, ...unknown[]]>, color: string, rim: string) {
+function latestValueMark(points: readonly Plotted[], color: string, rim: string) {
   for (let index = points.length - 1; index >= 0; index -= 1) {
     const [time, value] = points[index]!;
     if (value === null) continue;
@@ -232,11 +232,12 @@ export const buildMonitoringChartOption = ({
       extent ? [Math.min(extent[0], value), Math.max(extent[1], value)] : [value, value], undefined);
     const display = displays[index];
     if (display) historyBands.push(...historyBandSeries(reading.id, display, reading.color, index));
-    dots.push(...loneDots(reading.id, reading.name, display?.map(point => point.value) ?? reading.data, reading.color, index, 5));
+    const points = display?.map(point => point.value) ?? reading.data;
+    dots.push(...loneDots(reading.id, reading.name, points, reading.color, index, 5));
     // A mean speaks for its own interval; a recorded sample as far as its line would bridge.
     // A thinned raw view keeps a few readings per column; each still speaks across its column.
     reach.set(reading.id, reading.presentation?.representation === "mean" ? reading.presentation.interval_ms
-      : Math.max(reading.presentation?.column_ms ?? 0, getPauseLimit(valueTimes(display?.map(point => point.value) ?? reading.data))));
+      : Math.max(reading.presentation?.column_ms ?? 0, getPauseLimit(valueTimes(points))));
     // Consecutive alarm results are one episode: a soft band from its first to its last
     // result, and a line where it began. A single result is that line alone.
     const alarmSpans = (reading.alarmSpans ?? []).reduce<Array<[number, number]>>((joined, [start, end]) => {
@@ -278,7 +279,7 @@ export const buildMonitoringChartOption = ({
           timeZone, colors,
           extent: viewport.mode === "absolute" ? [viewport.startMs, viewport.endMs] : domain,
           unit: reading.unit, telemetryValueExtent,
-        }), ...(valueType === "number" ? latestValueMark(display?.map(point => point.value) ?? reading.data, reading.color, colors.popover) : [])],
+        }), ...(valueType === "number" ? latestValueMark(points, reading.color, colors.popover) : [])],
       },
       ...(episodes.length ? { markArea: { silent: true, animation: false, label: { show: false },
         itemStyle: { color: colors.alarmFill ?? "rgba(220, 38, 38, 0.12)" },

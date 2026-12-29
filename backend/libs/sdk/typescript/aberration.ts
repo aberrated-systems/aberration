@@ -563,6 +563,9 @@ export type FeatureAttribution = {
 export type FiredAt = {
   time: number;
   port: string;
+  lane: number;
+  evidence_from?: number | null;
+  evidence_to?: number | null;
   reason: string;
   strength: number | null;
   attributions: Array<FeatureAttribution>;
@@ -621,7 +624,24 @@ export type GraphReplayLabels = {
   recall: number | null;
 };
 
+export type GraphReplayManifest = {
+  format: "aberration.experiment/1";
+  graph: Record<string, unknown>;
+  graph_digest: string | null;
+  host: string | null;
+  core_revision: string | null;
+  source: "inline" | "dataset" | "history";
+  dataset_id: string | null;
+  bindings: Record<string, Array<string>> | null;
+  input_digest: string;
+  labels_digest: string | null;
+  max_stale_ms: number | null;
+  fuel: number;
+  model_revisions: Record<string, string | null>;
+};
+
 export type GraphReplayView = {
+  manifest: GraphReplayManifest;
   ticks: number;
   passed: boolean;
   failure: ReplayFailure | null;
@@ -1098,7 +1118,6 @@ export type PromotionView = {
   decided_by: string | null;
   replay_id: string | null;
   note: string | null;
-  stub?: string | null;
   created_at: string;
   decided_at: string | null;
 };

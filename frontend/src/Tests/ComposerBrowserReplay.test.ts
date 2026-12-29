@@ -46,8 +46,8 @@ describe("replaying a graph through the browser bindings", () => {
     const replayed = await replayGraph(tuned, library, load, readingsOf(recorded, oven)!);
     expect(replayed.failure).toBeUndefined();
     expect(replayed.header.graph).not.toBe(recorded.header.graph);
-    expect(anyFirings(recorded)).toHaveLength(45);
-    expect(anyFirings(replayed)).toHaveLength(38);
+    expect(anyFirings(recorded, oven.wires)).toHaveLength(45);
+    expect(anyFirings(replayed, tuned.wires)).toHaveLength(38);
   }, 60_000);
 
   it("only takes readings whose inputs match the graph's", () => {

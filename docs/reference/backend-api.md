@@ -252,7 +252,7 @@ Conversation `state` transitions through `waiting` (awaiting external agent repl
 
 ### Component library and saved graphs
 
-Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly components (`components/wit/component.wit`), compile and replay them inside `core`'s `unshare` + `chroot` sandbox (requiring `COMPONENTS_DIR`, `COMPONENT_BUILD_DIR` and `COMPONENT_HOST`), manage saved `aberration.graph/1` pipelines, and govern promotion to `shadow` and `live` monitors.
+Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly components (`components/wit/component.wit`), compile and replay them through the [optional sealed component worker](../operations/deployment-modes.md#component-builds-and-replays), manage saved `aberration.graph/1` pipelines, and govern promotion to `shadow` and `live` monitors.
 
 | Method | Path | Purpose | Key inputs |
 | --- | --- | --- | --- |
@@ -275,6 +275,8 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 | `POST` | `/components/{component_id}/reviews/{promotion_id}` | Approve or decline a `waiting` promotion review (members only; four-eyes enforced) | Body: `decision` (`approve` or `decline`), optional `note` |
 | `GET` | `/component-policy` | Read component promotion policy rules and default level (`ask`) | — |
 | `PUT` | `/component-policy` | Replace promotion policy rules (`manage_members`, members only) | Body: `rules` (`target`, optional `role` and `agent_id`, `level`: `ask`, `reviewer` or `automatic`) |
+
+A review applies to its requested `target`. Read `state`, `decided_by` and `note` for the decision or the reason a member still needs to decide. A component's `reviewed_for` lists approved targets. Shadow approval alone never grants live execution. The obsolete `stub` field has been removed.
 
 Promotion rules resolve by specificity (`+2` matching authoring `agent_id`, `+1` matching card `role`; fallback `ask`). When `level` is `reviewer` and `ANTHROPIC_API_KEY` is configured, `AnthropicComponentReviewer` audits the source and diff within size bounds, deferring to human `waiting` review if unconfigured or inconclusive.
 

@@ -41,13 +41,26 @@ rustup toolchain install
 cargo install wasm-tools --locked --version 1.264.0
 npm --prefix components/browser ci
 python3 components/fixtures/composer.py
-python3 components/fixtures/composer.py --check
 ```
 
-Commit the generated files together with the Rust changes. The check rebuilds
-the files in a temporary directory and compares every byte. Saved graphs keep
-their original digests. To use a changed built-in, add it from the updated
-library and replay the new graph before starting a monitor.
+`components/released-builtins.txt` lists every approved built-in, including
+current builds. The composer leaves this list untouched. Each rebuild keeps
+superseded entries as `release/<name>.<sha256>.wasm` so server replay, monitor
+admission and RADAR can resolve old graph pins. Local drafts are discarded on
+the next rebuild. The browser builds contain only the current versions.
+To update a graph, add the new component from the library and replay it
+before starting a monitor.
+
+1. When the final build is ready for live monitors, append its printed lines
+   to `components/released-builtins.txt`. Keep the prior entries.
+2. Run `python3 components/fixtures/composer.py --check`. It rebuilds the
+   current files and checks every archive against the list. Restore missing
+   or corrupt builds from the release that shipped them.
+3. Commit the list, generated files and archives together with the Rust changes.
+
+Retiring a build can prevent older monitors from restarting. Check saved graphs
+and running monitors first. To retire an archived build, remove its line from
+the list, rerun the composer and commit both deletions.
 
 ## Write a component
 

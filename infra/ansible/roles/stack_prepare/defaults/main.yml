@@ -3,6 +3,9 @@ stack_source_dir: "{{ role_path }}/../../../stack"
 stack_file_owner: root
 stack_file_group: docker
 
+# Every eligible backend node must already run the worker for this stack.
+component_sandbox_enabled: false
+
 # Broker route: a singleton Tailscale node that joins the network a deployment's
 # brokers live on, plus the hosts TACTIC reaches through it. Off unless an
 # inventory configures one; see docs/operations/system-collection.md.

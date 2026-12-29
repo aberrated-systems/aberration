@@ -102,12 +102,16 @@ async def abort_unconfirmed_restart(
         raise ValueError("Cannot stop a RADAR workload with a different owner")
     if (
         service.workload_id is not None
+        and service.desired_state == "running"
+        and service.stop_requested_at is None
         and service.operational_stage != "failed"
         and row.desired == "run"
         and row.state not in WORKLOAD_DONE
     ):
         return "restarted"
     if row.state == RUNNING:
+        if service.workload_id is None:
+            service.workload_id = row.id
         row.desired = "stop"
         return "stopping"
     await session.delete(row)

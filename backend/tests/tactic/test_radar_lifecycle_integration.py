@@ -11,9 +11,17 @@ import pytest
 import pytest_asyncio
 from off_key_core.db.collection import lock_collection_configuration
 from off_key_core.db.migrate import apply_migrations
-from off_key_core.db.models import Agent, MonitorEventRecord, MonitoringService
+from off_key_core.db.models import (
+    Agent,
+    MonitorEventRecord,
+    MonitoringService,
+    PipelineRun,
+    PipelineRunEvent,
+    RadarRuntimeCheckpoint,
+)
 from off_key_core.db.workloads import RadarWorkload
 from off_key_core.schemas.collection_policy import CollectionPolicy
+from off_key_core.schemas.radar import RadarStartConfig
 from off_key_core.schemas.system import SystemChange
 from off_key_core.schemas.system_collection import SystemCollectionChange
 from off_key_domain.config.system_live import SystemLiveSettings
@@ -48,11 +56,13 @@ from off_key_domain.services.orchestration.workload_identity import (
 from off_key_radar.admission import (
     require_monitor_admission,
 )
+from off_key_radar.config.config import RadarConfig
+from off_key_radar.database import DatabaseWriter
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from tests.support.env import DATABASE_ENVIRONMENT, set_environment
-from tests.support.form_pipeline import form_launch
+from tests.support.form_pipeline import form_launch, stored_revision, stored_run
 from tests.support.radar_pool import RUNTIME, running_pool
 
 # A runtime no replica runs: its workloads wait for room, as on a full pool.
@@ -634,6 +644,112 @@ async def test_admission_rejects_stale_generation_and_collection_stop(
             2,
             session_factory=sessions,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked_run", [False, True])
+async def test_component_failure_survives_cleanup(lifecycle_database, linked_run):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    service_id, workload = await pending_monitor(sessions, workloads)
+    async with sessions.begin() as session:
+        service = await session.get(MonitoringService, service_id)
+        service.workload_id = workload.id
+        launch = RadarStartConfig.model_validate(service.launch_config)
+        if linked_run:
+            session.add_all(stored_revision(launch))
+            await session.flush()
+            session.add(stored_run(launch, service_id))
+        row = await session.get(RadarWorkload, workload.id)
+        row.state = "failed"
+        session.add(
+            RadarRuntimeCheckpoint(
+                service_id=service_id,
+                format_version=1,
+                configuration_fingerprint=service.config_fingerprint,
+                runtime_fingerprint=RUNTIME,
+                processed_count=1,
+                saved_at=datetime.now(UTC),
+                payload=b"saved",
+                signature="owner",
+            )
+        )
+    config = RadarConfig(service_id=service_id, component_graph=launch.component_graph)
+    writer = DatabaseWriter(config, sessions, managed_checkpoints=True)
+    await writer.load_checkpoint(service_id)
+    await writer.fail_pipeline_run(
+        "Wasm component trapped", diagnostics={"node": "rule"}
+    )
+    await writer.fail_pipeline_run("Repeated failure")
+
+    async with sessions() as session:
+        pending = await session.get(MonitoringService, service_id)
+        assert pending.active and pending.stop_reason == "run_failed"
+        assert pending.lifecycle_version == 2
+        assert not await writer._update_service_operational_status(
+            session, {"stage": "stopped"}
+        )
+        detail = await RadarServiceQueries(session, workloads).get(service_id)
+        assert detail["operational_status"]["error"] == "Wasm component trapped"
+
+    async with sessions() as session:
+        await RadarStatusReconciliationService(
+            workloads=workloads
+        )._reconcile_with_session(session)
+    async with sessions() as session:
+        assert await session.get(RadarWorkload, workload.id) is None
+        queries = RadarServiceQueries(session, workloads)
+        (summary,) = await queries.list()
+        detail = await queries.get(service_id)
+        for result in (summary, detail):
+            assert not result["status"]
+            status = result["operational_status"]
+            assert status["stage"] == "stopped"
+            assert "run failed" in status["detail"]
+            assert status["error"] == "Wasm component trapped"
+        assert detail["operational_status"]["pipeline_state"] == {"node": "rule"}
+        if linked_run:
+            run = await session.get(PipelineRun, f"run-{service_id}")
+            assert run.status == "failed" and run.ended_at is not None
+            assert run.error == "Wasm component trapped"
+            assert run.final_status["stage"] == "failed"
+            assert (await session.scalars(select(PipelineRunEvent.kind))).all() == [
+                "run_failed"
+            ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["stop_radar_service", "delete_radar_service"])
+async def test_manual_removal_refreshes_a_concurrent_worker_stop(
+    lifecycle_database, operation
+):
+    sessions = lifecycle_database
+    workloads = RadarWorkloadManager(sessions)
+    async with sessions.begin() as session:
+        session.add(
+            MonitoringService(
+                id="exited",
+                service_name="exited",
+                topics=[],
+                config_fingerprint="managed",
+                workload_id="gone",
+                operational_stage="failed",
+            )
+        )
+    async with sessions() as member:
+        cached = await member.get(MonitoringService, "exited")
+        async with sessions() as control:
+            await RadarStatusReconciliationService(
+                workloads=workloads
+            )._reconcile_with_session(control)
+            pending = await control.get(MonitoringService, "exited")
+            assert pending.stop_reason == "worker_exited"
+        assert cached.stop_reason is None
+        api = radar_module.RadarOrchestrationService(member, workloads=workloads)
+        assert await getattr(api, operation)("exited")
+        assert cached.lifecycle_version == pending.lifecycle_version + 1
+    async with sessions() as session:
+        assert await session.get(MonitoringService, "exited") is None
 
 
 @pytest.mark.asyncio

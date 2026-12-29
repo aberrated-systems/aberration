@@ -3,6 +3,15 @@
 services:
 {% for service, environment in service_environment.items() if service not in stack_omitted_services %}
   {{ service }}:
+{% if service == 'core' and component_sandbox_enabled | bool %}
+    volumes:
+      - type: bind
+        source: "/run/{{ stack_name }}/component-sandbox"
+        target: /run/aberration-sandbox
+        read_only: true
+        bind:
+          create_host_path: false
+{% endif %}
     environment:
 {% for key, value in environment.items() if value is not none %}
       {{ key }}: {{ value | string | replace('$', '$$') | to_json }}

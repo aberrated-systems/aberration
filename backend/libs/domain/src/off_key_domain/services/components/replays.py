@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from off_key_core.components.events import terminal_events, wired_sources
+
 BUCKETS = 300
 MAX_FIRED = 200
 MAX_REASON = 300
@@ -73,6 +75,30 @@ def failure(said: str | None) -> dict[str, Any] | None:
     }
 
 
+def graph_failure(
+    lines: Sequence[Mapping[str, Any]], times: Sequence[int], error: str | None
+) -> dict[str, Any] | None:
+    """Check the host's actual tick sequence before publishing quality metrics."""
+    count = 0
+    for line in lines:
+        if isinstance(line.get("failure"), Mapping):
+            return _stopped_failure(line["failure"])
+        if not isinstance(line.get("ports"), Mapping):
+            continue
+        if (
+            type(line.get("time")) is not int
+            or count >= len(times)
+            or line["time"] != times[count]
+        ):
+            return failure(f"Unexpected replay timestamp at tick {count}.")
+        count += 1
+    if error:
+        return failure(error)
+    if not count or count != len(times):
+        return failure(f"The host returned {count} of {len(times)} replay ticks.")
+    return None
+
+
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
@@ -108,19 +134,14 @@ def _fired(
     time: int,
     port: str,
     value: Mapping[str, Any],
-    *,
-    attributions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     reason = value.get("reason")
-    record: dict[str, Any] = {
+    return {
         "time": time,
         "port": port,
         "reason": str(reason)[:MAX_REASON] if reason is not None else "",
         "strength": _number(value.get("strength")),
     }
-    if attributions:
-        record["attributions"] = attributions
-    return record
 
 
 def _fuel(used: list[int], buckets: _Buckets, budget: int) -> dict[str, Any] | None:
@@ -344,24 +365,6 @@ def _stopped_failure(stop: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _tick_firings(
-    time: int,
-    ports: Mapping[str, Any],
-    event_ports: set[str],
-    attributions: list[dict[str, Any]] | None,
-) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    for port_id, value in ports.items():
-        if not isinstance(value, Mapping):
-            continue
-        if event_ports and port_id not in event_ports:
-            continue
-        if not event_ports and "reason" not in value and "strength" not in value:
-            continue
-        records.append(_fired(time, str(port_id), value, attributions=attributions))
-    return records
-
-
 def summarize_graph(
     lines: Sequence[Mapping[str, Any]],
     *,
@@ -370,19 +373,19 @@ def summarize_graph(
     bindings: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Summarize `aberration-host record` JSONL lines and optional label intervals."""
-    event_ports: set[str] = set()
+    wired = wired_sources(graph or {})
+    event_ports: set[str] | None = None
     node_targets = _node_input_targets(graph, bindings)
     ticks = 0
     fired: list[dict[str, Any]] = []
     fired_times: list[int] = []
-    fired_count = 0
     stopped_failure: dict[str, Any] | None = None
     peak_score: float | None = None
     peak_attributions: list[dict[str, Any]] = []
 
     for line in lines:
         if line.get("format") == "aberration.recording/1":
-            event_ports = _event_ports(line)
+            event_ports = _event_ports(line) if "ports" in line else None
             continue
         if isinstance(line.get("stopped"), Mapping):
             stopped_failure = _stopped_failure(line["stopped"])
@@ -395,19 +398,20 @@ def summarize_graph(
         tick_attr = _extract_tick_attributions(line.get("attributions"), node_targets)
         if tick_attr is not None and (peak_score is None or tick_attr[0] > peak_score):
             peak_score, peak_attributions = tick_attr
-        events = _tick_firings(
-            time, ports, event_ports, tick_attr[1] if tick_attr is not None else None
-        )
-        for event in events:
-            fired_count += 1
+        for event in terminal_events(
+            ports, wired_sources=wired, event_ports=event_ports
+        ):
             fired_times.append(time)
             if len(fired) < MAX_FIRED:
-                fired.append(event)
+                event["reason"] = event["reason"][:MAX_REASON]
+                if tick_attr is not None:
+                    event["attributions"] = tick_attr[1]
+                fired.append({"time": time, **event})
 
     return {
         "ticks": ticks,
         "fired": fired,
-        "fired_count": fired_count,
+        "fired_count": len(fired_times),
         "stopped": stopped_failure,
         "label_evaluation": _evaluate_labels(fired_times, labels) if labels else None,
         "peak_attributions": peak_attributions,
