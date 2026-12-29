@@ -17,7 +17,9 @@ from off_key_api_gateway.settings import AppSettings
 from off_key_core.auth.agents import new_agent_key
 from off_key_core.db.base import get_db_async
 from off_key_core.db.models import Agent
+from off_key_core.schemas.alarm_review import AlarmPolicy
 from off_key_domain.errors import InfrastructureError
+from off_key_domain.services.alarm_review import AlarmReviewer
 
 from tests.support.gateway import BY_KEY, BY_MEMBER, Callers, agent, member, returning
 
@@ -31,6 +33,9 @@ WITHOUT_THE_GRANT = [
     "list_readings",
     "profile_reading",
     "replay_graph",
+    "get_graph_run",
+    "get_graph_run_recording",
+    "replay_graph_run",
     "delete_mine",
     "get_dataset",
     "get_dataset_values",
@@ -64,6 +69,7 @@ class Stores:
     def __init__(self):
         self.data = AsyncMock()
         self.data.device_readings = MagicMock()
+        self.data.alarm_observations = MagicMock()
         self.monitors = AsyncMock()
         self.datasets = AsyncMock()
         self.labels = AsyncMock()
@@ -176,6 +182,7 @@ async def test_an_agent_finds_the_tools_its_key_allows(gateway, key):
     # A client may ask before it lets a tool change something others see.
     assert {tool.name for tool in granted if not tool.annotations.read_only_hint} == {
         "replay_graph",
+        "replay_graph_run",
         "delete_mine",
         "propose_labels",
         "reply_to_conversation",
@@ -524,20 +531,23 @@ async def test_an_agent_reads_values_and_a_monitors_alarms(gateway, key, stores)
     evidence = [
         {
             "monitor_id": "service-1",
-            "timestamp": f"2026-03-01T00:0{n}:00Z",
+            "timestamp": datetime(2026, 3, 1, 0, n, tzinfo=UTC),
+            "newest_rank": 8 - n,
+            "detector_results": [],
             "sequence_number": n,
             "reading_ids": ["r-power"],
             "input_timestamps": {},
             "strategy": "adaptive_stream",
+            "scorable": True,
             "anomaly_score": score,
             "threshold": 0.5,
-            "alarm": True,
+            "alarm": False,
             "muted": True,
             "created": f"2026-03-01T00:0{n}:01Z",
         }
         for n, score in ((3, 0.7), (4, 0.9), (7, 0.6))
     ]
-    stores.data.chart_evidence.return_value = evidence
+    stores.data.alarm_observations.return_value.__aiter__.return_value = evidence
     stores.monitors.get_radar_service.return_value = monitor()
     async with connected(gateway) as client:
         values = said(
@@ -573,6 +583,8 @@ async def test_an_agent_reads_values_and_a_monitors_alarms(gateway, key, stores)
                 "score": 0.9,
                 "threshold": 0.5,
                 "muted": True,
+                "muted_ticks": 2,
+                "attributions": [],
             },
             {
                 "start": "2026-03-01T00:07:00Z",
@@ -581,13 +593,20 @@ async def test_an_agent_reads_values_and_a_monitors_alarms(gateway, key, stores)
                 "score": 0.6,
                 "threshold": 0.5,
                 "muted": True,
+                "muted_ticks": 1,
+                "attributions": [],
             },
         ]
-        asked = stores.data.chart_evidence.await_args.kwargs
-        assert (asked["service_id"], asked["alarm"], asked["stream_ids"]) == (
-            "service-1",
-            True,
-            ["r-power"],
+        assert alarms["muted_ticks"] == 3
+        assert alarms["evaluated_seconds"] == 60 and alarms["gap_seconds"] == 180
+        assert alarms["gaps"][0]["reasons"] == ["sequence_gap", "time_gap"]
+        assert alarms["false_alarms_per_day"] is None
+        stores.data.alarm_observations.assert_called_once_with(
+            service_id="service-1",
+            stream_ids=["r-power"],
+            start=None,
+            end=None,
+            limit=10_000,
         )
 
 
@@ -1038,7 +1057,35 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
         ],
         "wires": [{"from": "x", "to": "rule.value"}],
     }
+    window = {"start": THEN, "end": LATER}
     stores.components.replay_graph.return_value = {
+        "run_id": "test-run",
+        "alarms": AlarmReviewer(AlarmPolicy()).result(),
+        "coverage": {
+            "requested": window,
+            "available": window,
+            "tick_limit": 200000,
+            "per_input_limit": 200000,
+            "truncated": False,
+            "max_stale_ms": None,
+            "loaded_ticks": 100,
+            "executed": window,
+            "scored": window,
+            "scored_ticks": 100,
+            "incomplete_ticks": 0,
+            "scored_firings": 2,
+            "inputs": {
+                "x": {
+                    "binding": "r-power",
+                    "available": window,
+                    "loaded": window,
+                    "loaded_values": 100,
+                    "truncated": False,
+                    "missing_ticks": 0,
+                },
+            },
+            "notes": [],
+        },
         "manifest": {
             "graph": graph,
             "graph_digest": "sha256:" + "1" * 64,
@@ -1067,9 +1114,11 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
         "seconds": 0.12,
         "label_evaluation": {
             "total_labels": 1,
+            "excluded_labels": [],
             "caught": 1,
             "missed": 0,
-            "false_firings": 0,
+            "unmatched_firings": 0,
+            "labelled_firing_fraction": 1.0,
             "detection_delays_seconds": [1.0],
             "precision": 1.0,
             "recall": 1.0,
@@ -1083,6 +1132,7 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
                     "graph": graph,
                     "bindings": {"x": ["r-power"]},
                     "days": 3,
+                    "alarm_policy": {"max_gap_ms": 1234, "warmup_ticks": 3},
                     "faults": [
                         {
                             "kind": "step",
@@ -1097,12 +1147,16 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
         )
     assert result["passed"] is True
     assert result["dataset_id"] == "d2"
+    assert result["coverage"]["scored_ticks"] == 100
     assert result["manifest"]["graph"] == graph
     assert result["manifest"]["input_digest"] == "sha256:" + "2" * 64
     assert result["label_evaluation"]["recall"] == 1.0
     assert stores.datasets.import_history.await_count == 1
     assert stores.datasets.inject_faults.await_count == 1
     assert stores.components.replay_graph.await_count == 1
+    assert stores.components.replay_graph.await_args.args[
+        1
+    ].alarm_policy == AlarmPolicy(max_gap_ms=1234, warmup_ticks=3)
 
 
 @pytest.mark.asyncio
@@ -1319,10 +1373,12 @@ async def test_get_monitor_alarms_includes_multivariate_attributions(
         reading_ids=["r-temp", "r-pressure"],
         shadow=False,
     )
-    stores.data.chart_evidence.return_value = [
+    stores.data.alarm_observations.return_value.__aiter__.return_value = [
         {
             "monitor_id": "mv-1",
-            "timestamp": "2026-03-01T00:05:00Z",
+            "timestamp": datetime(2026, 3, 1, 0, 5, tzinfo=UTC),
+            "newest_rank": 1,
+            "scorable": True,
             "sequence_number": 10,
             "reading_ids": ["r-temp", "r-pressure"],
             "input_timestamps": {},

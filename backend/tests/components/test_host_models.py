@@ -446,24 +446,23 @@ async def test_ensure_remote_models_auto_triggers_download(monkeypatch):
 
 def test_parse_inline_readings_csv_validates_columns_and_ticks():
     from off_key_domain.errors import ValidationError
-    from off_key_domain.services.components.library import ComponentLibrary
+    from off_key_domain.services.components.graph_inputs import (
+        parse_inline_readings_csv,
+    )
 
     csv_text = "time,zones[0],zones[1]\n1000,20.0,50.0\n2000,21.5,\n"
-    normalized, times = ComponentLibrary._parse_inline_readings_csv(
-        csv_text, [("zones", 2)], max_ticks=10
-    )
+    inputs = parse_inline_readings_csv(csv_text, [("zones", 2)], max_ticks=10)
+    normalized, times = inputs.csv(None)
     assert times == [1000, 2000]
     assert normalized.startswith("time,zones[0],zones[1]\n")
 
     with pytest.raises(ValidationError, match="header must match"):
-        ComponentLibrary._parse_inline_readings_csv(
+        parse_inline_readings_csv(
             "time,wrong\n1000,1.0\n", [("zones", 2)], max_ticks=10
         )
 
     with pytest.raises(ValidationError, match="maximum is 1"):
-        ComponentLibrary._parse_inline_readings_csv(
-            csv_text, [("zones", 2)], max_ticks=1
-        )
+        parse_inline_readings_csv(csv_text, [("zones", 2)], max_ticks=1)
 
 
 @pytest.mark.asyncio

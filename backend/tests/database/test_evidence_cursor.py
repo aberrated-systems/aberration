@@ -7,8 +7,9 @@ import pytest
 import pytest_asyncio
 from off_key_core.db.models import MonitoringEvidence, MonitoringEvidenceClock
 from off_key_core.db.schema import bootstrap_schema
+from off_key_domain.repositories.data import MonitoringEvidenceRepository
 from sqlalchemy import delete, insert, select, text, update
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 
 @pytest_asyncio.fixture
@@ -39,6 +40,35 @@ def observation(service):
         )
         .returning(MonitoringEvidence.created)
     )
+
+
+@pytest.mark.asyncio
+async def test_chart_filters_raised_and_muted_firings_before_paging(evidence_engine):
+    async with AsyncSession(evidence_engine) as session:
+        await session.execute(observation("live").values(alarm=True))
+        await session.execute(observation("shadow").values(muted=True))
+        await session.execute(observation("shadow").values(sequence_number=2))
+        evidence = MonitoringEvidenceRepository(session)
+
+        async def page(alarm, **filters):
+            rows = await evidence.list_chart(
+                scope={"reading"},
+                after_created=None,
+                after_timestamp=None,
+                after_service_id=None,
+                after_sequence_number=None,
+                alarm=alarm,
+                **filters,
+            )
+            return [(row.service_id, row.alarm, row.muted) for row in rows]
+
+        live = ("live", True, False)
+        muted = ("shadow", False, True)
+        quiet = ("shadow", False, False)
+        assert await page(True, limit=3) == [live, muted]
+        assert await page(True, service_id="shadow", limit=1) == [muted]
+        assert await page(False, limit=3) == [quiet]
+        assert await page(None, limit=3) == [live, muted, quiet]
 
 
 @pytest.mark.asyncio

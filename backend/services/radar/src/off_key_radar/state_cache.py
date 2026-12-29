@@ -98,6 +98,7 @@ class SensorStateCache:
         discrete_sensors: set[str] | None = None,
         clock: Callable[[], float] | None = None,
         monotonic: Callable[[], float] | None = None,
+        max_stale_ms: int | None = None,
     ):
         """
         Args:
@@ -111,6 +112,7 @@ class SensorStateCache:
             clock, monotonic: Wall and receipt clocks. A Dojo replay passes the
                 event time for both, so historical data ages as it did live.
         """
+        self.max_stale_ms = max_stale_ms
         self._clock = clock or time.time
         self._monotonic = monotonic or time.monotonic
         self._lock = Lock()
@@ -260,6 +262,20 @@ class SensorStateCache:
                 pending_sensors=stale,
                 sensor_ages=sensor_ages,
             )
+        if not stale and self.max_stale_ms is not None:
+            cutoff = round(observed_at * 1000) - self.max_stale_ms
+            expired = tuple(
+                key
+                for key, stamp in input_timestamps.items()
+                if round(stamp * 1000) < cutoff
+            )
+            if expired:
+                entity.fresh.difference_update(expired)
+                return AlignmentUpdate(
+                    status="waiting_for_reading",
+                    pending_sensors=expired,
+                    sensor_ages=sensor_ages,
+                )
         # Either way these values are used up: the next observation needs new ones.
         entity.fresh.clear()
         if stale:

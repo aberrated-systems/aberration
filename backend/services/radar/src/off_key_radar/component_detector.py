@@ -15,7 +15,11 @@ from statistics import median
 from typing import Any, TypeVar
 
 from off_key_core.components import graph_uses_remote_models, handle_host_call
-from off_key_core.components.events import terminal_events, wired_sources
+from off_key_core.components.events import (
+    missing_inputs,
+    terminal_events,
+    wired_sources,
+)
 from off_key_core.config.components import get_component_settings
 from off_key_core.schemas.radar_launch import ComponentGraphExecutionConfig
 from off_key_core.utils.forecast_client import (
@@ -466,6 +470,8 @@ class ComponentGraphDetectionService:
             "tested_count": self.processed_count,
             "anomaly_score": score,
             "threshold": 1.0,
+            "scorable": not self._runner.waiting_for_model
+            and not any(missing_inputs(ports, self._graph_config.input_lanes)),
             "alarm_fired": is_anomaly,
             "alarm_muted": bool(events) and self.config.shadow,
             "fired": events,

@@ -50,7 +50,10 @@ async def list_chart_evidence(
     after_sequence_number: int | None = Query(default=None, ge=1),
     alarm: bool | None = Query(
         default=None,
-        description="true keeps the observations that alarmed, muted or not.",
+        description=(
+            "true selects raised and muted firings, false selects quiet "
+            "observations. Omit for all observations."
+        ),
     ),
     limit: int = Query(default=2000, ge=1, le=10000),
     service: CatalogueDataService = Depends(get_catalogue_data_service),

@@ -168,6 +168,7 @@ Monitors are addressed everywhere by `monitor_id`; internal workload leases and 
 | `GET` | `/monitors` | List monitors with lifecycle stage, shadow flag, origin rationale and watched `reading_ids` | Optional `active` |
 | `GET` | `/monitors/overview` | Workspace summary of monitors and selected monitor runtime status | Optional `selected_monitor_id` |
 | `GET` | `/monitors/{monitor_id}` | Detailed monitor configuration (including pinned `component_graph` and `origin` history) | Path: `monitor_id` |
+| `GET` | `/monitors/{monitor_id}/alarms` | [Compare alarm episodes](#comparing-alarm-episodes) and gaps on live or shadow evidence | Optional `start`, `end`, `limit`, `max_gap_ms` and `warmup_ticks` |
 | `POST` | `/monitors/component-graph` | Start a live or shadow monitor executing a pinned `aberration.graph/1` component graph (`201 Created`) | Body: `display_name`, `graph`, `bindings`, optional `max_stale_ms`, `shadow`, `fuel`, `rationale` |
 | `PATCH` | `/monitors/{monitor_id}` | Rename a monitor | Body: `display_name` |
 | `POST` | `/monitors/{monitor_id}/stop` | Stop a monitor and release its workload (`moves` to `/monitors/ended` with historical evidence intact) | Path: `monitor_id`, optional `note` (required for agent keys) |
@@ -184,6 +185,13 @@ Starting a monitor via `POST /v1/monitors/component-graph`:
 - **Live starts (`shadow: false`):** require `manage_monitors` (or an agent key with `starts: "live"`), claim all bound readings exclusively (`409` if another active live monitor already watches any of them), and require every custom component in `graph.nodes` to hold an approved `live` review (or match a shipped built-in digest).
 - **Shadow starts (`shadow: true`):** share readings without exclusive claims, accept `tested`, `reviewed` and built-in components, write muted `monitoring_evidence` rows (`alarm: false, muted: true`, queryable via `GET /v1/evidence/chart?alarm=true`), and suppress `anomalies` rows, silence alarms and alert emails.
 - Chart evidence forward cursors require all four fields together whenever paginating: `after_created`, `after_timestamp`, `after_monitor_id` and `after_sequence_number`.
+
+On `/evidence/chart`, `alarm=true` selects both raised and muted firings
+before applying the page limit. A shadow firing keeps `alarm=false` and
+`muted=true` in the returned row. Use `alarm=false` for quiet observations
+with both flags false. Omit the filter for all observations. Both evidence
+routes expose `scorable` before applying the review warm-up. A null value
+means eligibility is unknown.
 
 ### Favourites and alarms
 
@@ -231,7 +239,7 @@ Frozen offline datasets for benchmarking detection graphs independently of live 
 | `DELETE` | `/dojo/datasets/{dataset_id}/labels/{label_id}` | Delete a confirmed label (`204`, members only) | Path: `dataset_id`, `label_id` |
 | `POST` | `/dojo/deletions` | Bulk-delete up to 100 datasets (and legacy IDs) in one request, returning `deleted` and `refused` | Body: `dataset_ids`, optional `experiment_ids` |
 
-To evaluate a detection graph against a Dojo dataset (including precision, recall, detection delay and multivariate attributions against confirmed labels), call `POST /v1/components/replay-graph` with `dataset_id`.
+To evaluate a detection graph against a Dojo dataset (including coverage, recall, detection delay and multivariate attributions), call `POST /v1/components/replay-graph` with `dataset_id`.
 
 ### Chats
 
@@ -260,7 +268,10 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 | `GET` | `/components/template` | Starter `src/lib.rs`, WIT contract and sandbox host rules | — |
 | `GET` | `/components/host-models` | Host-backed built-in components (`timestral-forecaster@0.1.0`, `window-scorer@0.1.0`) with digests and live inference readiness | — |
 | `POST` | `/components/host-models/download` | Trigger background weight download for a checkpoint on the forecast service (`202 Accepted`) | Body: `model` |
-| `POST` | `/components/replay-graph` | Replay a pinned `aberration.graph/1` graph over recorded telemetry or a Dojo `dataset_id`, returning firings, sensor `attributions` and `label_evaluation` | Body: `graph`, `bindings` (or `readings_csv`), optional `dataset_id`, `days` (`1–14`), `max_stale_ms`, `include_recording` |
+| `POST` | `/components/replay-graph` | Replay a pinned `aberration.graph/1` graph and report [coverage](#graph-replay-coverage) and visible label metrics | `graph` with `bindings` and optional `dataset_id` or `days` (1 to 14), or `graph` with `readings_csv`. Optional `max_stale_ms`, `include_recording` and [`alarm_policy`](#comparing-alarm-episodes) |
+| `GET` | `/components/graph-runs/{run_id}` | Reopen a [saved run](#saved-graph-runs) with its pinned graph, input identity, runtime and result | `run_id` from a graph replay |
+| `GET` | `/components/graph-runs/{run_id}/recording` | Read a time slice of the recorded ports | Optional `start_ms`, `end_ms`, repeated `ports` and `limit` |
+| `POST` | `/components/graph-runs/{run_id}/replay` | Create a run on the frozen inputs of an earlier run | Send `{}` to repeat the original or `{"graph": ...}` for a comparison |
 | `GET` | `/components/graphs` | List saved workspace component graphs, newest updated first | — |
 | `POST` | `/components/graphs` | Save a component graph (`aberration.graph/1`) and optional canvas `layout` | Body: `name`, optional `description`, `graph`, optional `layout` |
 | `GET` | `/components/graphs/{graph_id}` | Read one saved component graph and layout | — |
@@ -280,6 +291,208 @@ A review applies to its requested `target`. Read `state`, `decided_by` and `note
 
 Promotion rules resolve by specificity (`+2` matching authoring `agent_id`, `+1` matching card `role`; fallback `ask`). When `level` is `reviewer` and `ANTHROPIC_API_KEY` is configured, `AnthropicComponentReviewer` audits the source and diff within size bounds, deferring to human `waiting` review if unconfigured or inconclusive.
 
+### Graph replay coverage
+
+`POST /v1/components/replay-graph` and the MCP tool `replay_graph` return
+the same `coverage` object. **A passing replay ran all loaded ticks.** Check
+how much evidence those ticks represent before comparing detectors. All
+windows give inclusive UTC bounds. They can span gaps and are null when
+there are no observations at that stage.
+
+| Field | What it measures |
+| --- | --- |
+| `coverage.requested` | The last `days` of history ending at request time, the stored dataset span, or the first to last inline CSV row. |
+| `coverage.available` | First to last finite sample across any bound column within that request, before applying a budget. |
+| `coverage.inputs` | Each column, such as `flow` or `pumps[0]`, with its binding, available and loaded ranges, raw `loaded_values`, `truncated` flag and executed `missing_ticks` after holding. |
+| `start`, `end`, `coverage.loaded_ticks` | Bounds and count of rows sent to the host. Distinct sample times across all retained inputs form the rows. Inline CSV also keeps empty rows. |
+| `coverage.executed`, `ticks` | Bounds and count of ticks the host returned. A failure can leave an unexecuted suffix. |
+| `coverage.scored`, `coverage.scored_ticks` | Bounds and count of ticks after warm-up with every input finite after applying `max_stale_ms`. Missing inputs after warm-up count toward `coverage.incomplete_ticks`. |
+
+For history the service divides `coverage.tick_limit` by the
+number of bound columns and rounds down. Each column keeps its newest
+`per_input_limit` values. `coverage.truncated` is true if any column lost
+older values. At the default 200,000, three 1 Hz inputs can cover only about
+18.5 hours of a week. A slower input can make the overall span look much longer.
+Dojo datasets share one value budget across all columns. If the full input
+would exceed it, select a smaller dataset.
+Inline CSV over HTTP has a row limit and no per-input cap. Its first column
+is `time` in increasing integer milliseconds, followed by the graph columns
+in order. An empty cell supplies no value. A hold can reuse a previous
+sample up to and including the specified age in milliseconds. By default
+the host gets only samples at that tick.
+
+For a port-by-port check, request `include_recording` over HTTP.
+`fired_count` includes all terminal events across ports and lanes, even
+during warm-up and on incomplete ticks. `fired` shows the first 200.
+`fired_per_day` divides `coverage.scored_firings` by evaluated time in
+days. It is null for zero evaluated time. Use
+[`alarms.episodes_per_day`](#comparing-alarm-episodes) for live comparisons.
+
+When labels are visible, `label_evaluation.total_labels` counts intervals
+containing at least one scored tick. A single tick qualifies a partially
+observed interval. The rest appear in `excluded_labels` and contribute
+neither catches nor misses. Delay runs from label start to the first
+scored terminal firing inside it. Recall is null with no eligible labels.
+`labelled_firing_fraction` is the share of scored events inside a visible
+incident. `unmatched_firings` counts scored events outside those incidents.
+Their status is unknown, so `precision` is null if any are unmatched.
+Both fractions are null with no scored events. Hidden or absent labels
+give a null `label_evaluation` and leave coverage unchanged.
+
+Read `coverage.notes` for the cause of short coverage. To inspect an earlier
+period, call `get_values` with `start` and `end`, or page a frozen series with
+`get_dataset_values`. For recorded telemetry, copy a smaller window with
+`POST /v1/dojo/datasets/history` and pass its `dataset_id` to `replay_graph`.
+Allow for model warm-up when choosing the start of each window.
+
+### Comparing alarm episodes
+
+Use the `alarms` object from a replay and the result of
+`GET /v1/monitors/{monitor_id}/alarms` (MCP `get_monitor_alarms`).
+Both report **episodes per day of evaluated time**. Use the same policy for
+both. Set it before inspecting the outcomes.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `max_gap_ms` | 60000 | Longest interval that can count as evaluated, inclusive. Choose a value from 1 ms to one day based on the expected cadence and acceptable delay. |
+| `warmup_ticks` | 0 | Exclude the first N executions from the start of the run. A live review uses the monitor's sequence number so moving the query window does not restart warm-up. |
+
+Pass these fields inside `alarm_policy` on a graph replay and as query
+parameters on the monitor. Each response records the values in `policy`.
+Replaying a saved run inherits its policy. `max_stale_ms` separately
+controls which measurements the graph receives. A gap does not reset the
+detector or change its outputs.
+
+#### What counts
+
+1. A graph tick is eligible after the declared warm-up when all its inputs
+   are finite after holding. RADAR also excludes ticks waiting for a model.
+   Choose warm-up from the detector's needs. A quiet output alone cannot
+   tell us whether a model has finished learning.
+2. Count the interval between consecutive eligible ticks only when their
+   sequence numbers are adjacent and their event times are at most
+   `max_gap_ms` apart. A larger interval contributes no time, even at its
+   edges. Sum these intervals for `evaluated_seconds`. A single observation
+   contributes no duration. The review estimates coverage between observations.
+3. One or more terminal events on a tick make one firing tick. A port
+   connected to another step is intermediate. For example, a debounce step
+   can suppress a rule's events. Only its final output counts. A raised or
+   muted live decision counts the same way.
+4. Consecutive eligible firing ticks form one episode. A quiet tick, an
+   excluded tick, a break in sequence or an excessive interval ends it.
+   Count episodes within the reviewed evidence. An episode already underway
+   at the first included tick begins there for this report.
+5. `episodes_per_day` is `count × 86400 / evaluated_seconds`. It is null
+   without evaluated time. A quiet, continuously evaluated interval has
+   rate zero. `false_alarms_per_day` stays null because the data has no
+   intervals verified as normal. An absent incident label proves nothing
+   about an alarm's correctness.
+
+For example, consider hourly ticks with one warm-up tick and a one-hour
+gap limit. The monitor has a firing during warm-up at hour 0, quiet ticks
+at hours 1, 4 and 16, and eligible firings at 2, 3, 5, 12, 13 and 15.
+A firing at 14 lacks an input. Hours 6 through 11 have no observations.
+The four episodes are 2–3, 5, 12–13 and 15. The intervals 1–5, 12–13
+and 15–16 contribute six hours. The other ten hours are uncovered.
+The rate is 16 episodes per evaluated day. In shadow all eight firing
+ticks are muted, six eligible and two excluded.
+
+#### Inspect the evidence
+
+- `start` and `end` bound the observations used, in UTC. `gap_seconds`
+  and `evaluated_seconds` partition this span at millisecond resolution.
+  Neither includes time before the first tick or after the last. Check
+  these bounds against the request, especially on startup or after a failure.
+- `ticks` splits into `evaluated_ticks`, `warmup_ticks`, `unavailable_ticks`
+  and `unknown_ticks`. Warm-up takes precedence. Graph evidence recorded
+  before eligibility was stored has unknown eligibility. Static and adaptive
+  evidence rows represent actual inferences.
+- `gap_count` includes excluded intervals. `gaps` lists the last 20 with
+  reasons. Consecutive intervals through an excluded tick form one gap.
+  `sequence_gap` covers missing or restarted sequences. `time_gap` means
+  the time limit was exceeded.
+- `firing_ticks` includes `muted_ticks`. `count` counts episodes and
+  `listed` shows the latest 20, oldest first. Each gives the number of
+  firing ticks (`results`), muted ticks, peak score, threshold when recorded
+  and up to five leading attributions at that peak. `muted` is true when
+  all firings in the episode were muted. `excluded_firing_ticks` and
+  `excluded_muted_ticks` count decisions outside evaluation. `excluded`
+  shows the latest 20 such firings.
+- The live query accepts inclusive `start` and `end` with a time zone.
+  `limit` selects the newest observations including quiet ones, default
+  10,000 and maximum 200,000. `complete` means all retained rows in that
+  window fit. If false, narrow the window or raise the limit. Adding counts
+  from separate windows can double-count a continuing episode. A complete
+  response can still have gaps or miss expired data.
+- Use [chart evidence](#monitors-and-evidence) to inspect raw
+  decisions and [saved port values](#inspect-a-time-window) to investigate
+  intermediate events. The review covers detector evidence. Use
+  `find_alarms` for silence alarms.
+
+### Saved graph runs
+
+Every graph replay that returns a result includes a `run_id`, even when the
+host stopped early. Share that ID with another authorized caller. They can
+inspect the result without the original chat, current sensor history or a
+working model server. Editing a saved graph or changing labels leaves the
+original run intact.
+
+`get_graph_run` returns the pinned graph with its settings and component
+digests, bindings, recorded port names, requester, creation time, fuel
+budget, host version if reported and `runtime_revision` from
+`OFF_KEY_REVISION` (`unknown` when unavailable). Its `result` includes the
+original [coverage](#graph-replay-coverage), failure and firing summary.
+The full NDJSON recording is available only in the initial response when
+`include_recording` was requested. Saved port slices are available either way.
+
+#### Inspect a time window
+
+`get_graph_run_recording` accepts inclusive bounds in Unix milliseconds.
+For example, to see a reading and the rule output around a firing, use
+port names from the saved run and repeat the query parameter.
+
+```http
+GET /v1/components/graph-runs/{run_id}/recording?start_ms=1766000055000&end_ms=1766000057000&ports=temp&ports=spike.fired&limit=50
+```
+
+The response contains `ticks` in order with `time` and a `ports` object.
+Omit `ports` for all recorded ports or specify up to 16. The default is
+50 ticks, with a maximum of 200 and a 48,000-byte budget for tick data.
+Pass `next_start_ms` as the next `start_ms`, keeping the same end and
+ports, until it is null. A single tick that exceeds the budget returns
+422 so the caller can narrow the selection. Only executed ticks have
+port values. Held inputs appear as the host received them.
+
+#### Compare on the same inputs
+
+`replay_graph_run` uses the original selected measurements, timestamps,
+bindings, tick budget, hold policy, alarm policy and label intervals. The server verifies
+the SHA-256 digest of the reconstructed host CSV against `inputs_digest`
+before execution. A mismatch returns 409. A replacement graph must have
+the same input IDs, order and widths. The response has a new `run_id` and
+its saved run names the previous one in `source_run_id`.
+
+The current runtime runs the graph, so check both revisions and model
+availability when interpreting differences. The snapshot contains data.
+It does not archive a runtime image, WebAssembly binaries or remote model
+weights. A failed replay can be repeated on all its loaded inputs even
+when the original recording covers only a prefix.
+
+#### Access and lifetime
+
+- Graph runs use the component library's design permission. Members and
+  hosted assistants acting for them also need `use_dojo` for dataset runs.
+  A key that cannot read a referenced draft gets 404 for the run, its
+  recording and attempts to reuse its inputs.
+- The service freezes label intervals for scoring. When a member hides
+  labels, keys receive no label evaluation on new runs, reopened results,
+  comparisons or saved graph cards read back from conversations. Hiding
+  labels cannot retract information already delivered to a caller.
+- Deleting a Dojo dataset removes its snapshots, runs and recordings. A
+  key can delete only a dataset it created when every run belongs to it.
+  History and inline CSV runs persist independently of telemetry retention.
+  There is currently no automatic expiry for them.
+
 ### MCP server for agents
 
 The gateway serves a stateless [Model Context Protocol](https://modelcontextprotocol.io) endpoint over streamable HTTP at `POST /v1/mcp` (`https://<dashboard>/api/v1/mcp`). Authenticate every request with `Authorization: Bearer offkey_…` (missing keys return `401`; member JWTs return `403`; `GET` returns `405`).
@@ -291,10 +504,11 @@ The gateway serves a stateless [Model Context Protocol](https://modelcontextprot
 | `profile_reading`, `get_values` | Inspect cadence, gaps, seasonality and autocorrelation, or fetch raw points over a window | `GET /readings/{reading_id}/profile`, `GET /readings/{reading_id}/measurements/buckets` |
 | `read_library`, `download_host_model` | Browse compiled library components or host-backed models (`host_models=true`), inspect source/replays/promotions, and prefetch checkpoint weights | `GET /components`, `GET /components/{component_id}`, `GET /components/host-models`, `POST /components/host-models/download` |
 | `get_component_template`, `write_component`, `replay_component`, `request_component_review` | Fetch the WIT/Rust template, compile a new component version in the sandbox, replay it to reach `tested`, and request `shadow` or `live` review | `GET /components/template`, `POST /components`, `POST /components/{id}/build`, `POST /components/{id}/replays`, `POST /components/{id}/reviews` |
-| `replay_graph` | Replay a pinned `aberration.graph/1` pipeline over recorded telemetry or a Dojo dataset—optionally injecting synthetic `faults` first—and return firings, precision/recall/delay and sensor `attributions` | `POST /dojo/datasets/history`, `POST /dojo/datasets/{id}/faults`, `POST /components/replay-graph` |
+| `replay_graph` | Replays a pinned multi-node `aberration.graph/1` component graph over recorded telemetry or a Dojo dataset; with `faults`, injects labelled synthetic faults first and returns label matches, recall and detection delay | `POST /dojo/datasets/history`, `POST /dojo/datasets/{dataset_id}/faults`, `POST /components/replay-graph` |
+| `get_graph_run`, `get_graph_run_recording`, `replay_graph_run` | Reopen a [saved graph run](#saved-graph-runs), inspect ports and compare on the identical frozen inputs | `GET /components/graph-runs/{run_id}`, `GET /components/graph-runs/{run_id}/recording`, `POST /components/graph-runs/{run_id}/replay` |
 | `list_saved_graphs`, `get_saved_graph`, `save_graph` | List, read, create or update shared `aberration.graph/1` designs in the workspace | `GET /components/graphs`, `POST /components/graphs`, `GET /components/graphs/{graph_id}`, `PUT /components/graphs/{graph_id}` |
 | `get_dataset`, `get_dataset_values`, `profile_series`, `propose_labels`, `delete_mine` | Inspect Dojo datasets, read series points and profiles, propose rule- or interval-based labels, and clean up agent-created datasets | `GET` / `DELETE /dojo/datasets*`, `POST /dojo/datasets/{id}/pending-labels*` |
-| `list_monitors`, `get_monitor`, `get_monitor_alarms`, `find_alarms` | Inspect live and shadow monitors, their pinned graphs, alarms (including muted shadow episodes and multivariate sensor `attributions`) and fleet-wide Reporting queries | `GET /monitors`, `GET /monitors/{monitor_id}`, `GET /evidence/chart`, `POST /alarms/query` |
+| `list_monitors`, `get_monitor`, `get_monitor_alarms`, `find_alarms` | Inspects monitors and [compares alarm episodes](#comparing-alarm-episodes) across live and shadow monitors | `GET /monitors`, `GET /monitors/{monitor_id}`, `GET /monitors/{monitor_id}/alarms`, `POST /alarms/query` |
 | `list_conversations`, `read_conversation`, `reply_to_conversation` | Poll assigned chats, read messages (including `@`-mention `references`) and post structured replies with text, references, component/replay/graph cards or choices | `GET /conversations`, `GET /conversations/{conversation_id}`, `POST /conversations/{conversation_id}/messages` |
 | `start_component_graph_monitor`, `stop_monitor` | Start a shadow or live component-graph monitor, or stop a shadow monitor started by the same key (visible only when `starts` is `shadow` or `live`) | `POST /monitors/component-graph`, `POST /monitors/{monitor_id}/stop` |
 

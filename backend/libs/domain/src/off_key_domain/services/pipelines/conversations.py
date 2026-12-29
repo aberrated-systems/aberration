@@ -6,6 +6,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from off_key_core.auth.agents import AgentStarts, agent_key_digest, new_agent_key
+from off_key_core.auth.permissions import Permission
 from off_key_core.config.assistant import get_assistant_settings
 from off_key_core.db.components import ComponentReplay, LibraryComponent
 from off_key_core.db.locks import MEMBERSHIP_LOCK
@@ -13,6 +14,7 @@ from off_key_core.db.models import (
     Agent,
     DesignConversation,
     DesignMessage,
+    DojoDataset,
     HostedAgent,
     User,
 )
@@ -24,6 +26,7 @@ from off_key_core.schemas.conversations import (
     ConversationSummary,
     ConversationUpdate,
     ConversationView,
+    GraphPart,
     MessageCreate,
     MessageView,
     ReplayPart,
@@ -35,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ConflictError, NotFoundError, ValidationError
 from ..components.library import visible
+from ..dojo.labels import labels_hidden
 
 HOSTED_AGENT = "Aberration assistant"
 MAX_CONVERSATIONS = 200
@@ -172,7 +176,12 @@ class ConversationService:
         return await self.read(member, conversation.id)
 
     async def read(
-        self, caller: User | Agent, conversation_id: str, after: int | None = None
+        self,
+        caller: User | Agent,
+        conversation_id: str,
+        after: int | None = None,
+        *,
+        may_use_dojo: bool | None = None,
     ) -> ConversationView:
         conversation, agent = await self._open(caller, conversation_id)
         query = select(DesignMessage).where(
@@ -181,10 +190,63 @@ class ConversationService:
         if after is not None:
             query = query.where(DesignMessage.id > after)
         messages = await self.session.scalars(query.order_by(DesignMessage.id))
+        views = [MessageView.model_validate(item) for item in messages]
+        allowed_dojo = (
+            isinstance(caller, Agent) or Permission.use_dojo in caller.permissions
+            if may_use_dojo is None
+            else may_use_dojo
+        )
+        await self._filter_graph_scores(caller, views, may_use_dojo=allowed_dojo)
         return ConversationView(
             **self._summary(conversation, agent).model_dump(),
-            messages=[MessageView.model_validate(item) for item in messages],
+            messages=views,
         )
+
+    @staticmethod
+    def _replay_dataset_id(replay: dict[str, Any]) -> str | None:
+        dataset_id = replay.get("dataset_id")
+        if isinstance(dataset_id, str):
+            return dataset_id
+        manifest = replay.get("manifest")
+        if isinstance(manifest, dict) and isinstance(manifest.get("dataset_id"), str):
+            return manifest["dataset_id"]
+        return None
+
+    async def _filter_graph_scores(
+        self,
+        caller: User | Agent,
+        messages: list[MessageView],
+        *,
+        may_use_dojo: bool,
+    ) -> None:
+        """Recheck label access on graph cards saved before a holdout was hidden."""
+        scores = [
+            (part.replay, dataset_id)
+            for message in messages
+            for part in message.parts
+            if isinstance(part, GraphPart)
+            and part.replay
+            and (dataset_id := self._replay_dataset_id(part.replay)) is not None
+        ]
+        if not scores:
+            return
+        allowed = set()
+        if may_use_dojo:
+            datasets = await self.session.scalars(
+                select(DojoDataset).where(
+                    DojoDataset.id.in_({dataset_id for _, dataset_id in scores})
+                )
+            )
+            allowed = {row.id for row in datasets if not labels_hidden(row, caller)}
+        for score, dataset_id in scores:
+            if dataset_id not in allowed:
+                score.pop("label_evaluation", None)
+                if isinstance(score.get("manifest"), dict):
+                    score["manifest"] = {
+                        k: v
+                        for k, v in score["manifest"].items()
+                        if k != "labels_digest"
+                    }
 
     async def post(
         self, caller: User | Agent, conversation_id: str, message: MessageCreate

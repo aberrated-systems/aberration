@@ -54,6 +54,10 @@ The app is then at <http://localhost:8080>.
 
 ## Documentation
 
+See the [agent-first architecture](docs/development/agent-architecture.md),
+[implementation roadmap](docs/development/agent-roadmap.md) and
+[public benchmark design](docs/development/agent-benchmark.md).
+
 | | |
 | --- | --- |
 | **Use** | [Workspace](https://docs.aberration.app/user-guide/workspace/) · [Sources](https://docs.aberration.app/user-guide/sources/) · [Monitors](https://docs.aberration.app/user-guide/monitoring/) · [Composer](https://docs.aberration.app/user-guide/composer/) · [Dojo](https://docs.aberration.app/user-guide/dojo/) |

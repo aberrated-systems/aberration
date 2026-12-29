@@ -4,6 +4,17 @@ The Dojo is Aberration's offline testbed where people and agents build component
 
 Read this page before extending offline datasets, replay tooling or evaluation workflows, and keep it aligned when changing any of the four boundary contracts below.
 
+For pinned component graphs, see [graph replay coverage](../reference/backend-api.md#graph-replay-coverage),
+the [implementation roadmap](agent-roadmap.md) and the [public benchmark design](agent-benchmark.md).
+Graph replays score visible labels only where the host recorded at least one
+tick with every input fresh after the declared warm-up.
+[Alarm reviews](../reference/backend-api.md#comparing-alarm-episodes)
+group consecutive final decisions and exclude gaps from the time used for
+rates. A firing outside a labelled incident remains unclassified.
+[Saved graph runs](../reference/backend-api.md#saved-graph-runs) preserve
+the selected measurements and label intervals for repeatable comparisons.
+A key's access to scores follows the dataset's current label policy.
+
 ## Why the Dojo matters
 
 A live monitor can only be observed forward in real time; the Dojo lets an engineer or agent ask questions of historical recordings, write new detection primitives, replay candidate graphs in seconds and compare outcomes without touching live monitors or raising alerts. Detection research, tuning a monitor for a noisy asset and verifying runtime changes all rely on this loop.
@@ -40,7 +51,7 @@ Because agents optimizing a graph will naturally fit whatever feedback they can 
 - **Sandboxed component authoring and promotion:** `POST /v1/components`, `/build`, `/replays`, `/reviews` and `/v1/component-policy` (exposed to agents via `get_component_template`, `write_component`, `replay_component` and `request_component_review`). Incremental rebuilds complete in under a second.
 - **Multi-node graph replay (browser, server and CLI):**
   - **In-browser Web Worker** (`Replay in the browser` in Composer) runs pure-Wasm `aberration.graph/1` pipelines via `jco`-transpiled modules with bit-identical IEEE-754 parity against Wasmtime.
-  - **Server replay** (`POST /v1/components/replay-graph` and `replay_graph` MCP tool / SDK helper) executes `aberration-host` inside an isolated namespace, batches host-backed `timestral-forecaster@0.1.0` and `window-scorer@0.1.0` calls, computes multivariate `peak_attributions` and per-firing `attributions`, and evaluates precision, recall and detection delay against dataset labels.
+  - **Server replay** (`POST /v1/components/replay-graph` and `replay_graph` MCP tool / SDK helper) executes `aberration-host` inside an isolated namespace, batches host-backed `timestral-forecaster@0.1.0` and `window-scorer@0.1.0` calls, computes multivariate `peak_attributions` and per-firing `attributions`, and reports recall and detection delay for visible labels covered by scored ticks.
   - **Local CLI without a stack:** `./components/component record pinned.json readings.csv` (and `--keyframes` mid-stream resumption) replays graphs directly from the command line with flat streaming memory.
 - **Frozen datasets and round-trip CSVs:** snapshot copies of recorded telemetry (`POST /v1/dojo/datasets/history`) and wide/long CSV imports (`POST /v1/dojo/datasets/csv`), plus streaming wide CSV export (`GET /v1/dojo/datasets/{id}/csv`) with optional `0`/`1` label columns.
 - **Series and dataset profiling:** `GET /v1/dojo/datasets/{id}/profile` and `/series/{series_id}/profile` summarize cadence, noise, level shifts, cross-series correlations and ACF/PACF seasonality up to 1,000,000 points.

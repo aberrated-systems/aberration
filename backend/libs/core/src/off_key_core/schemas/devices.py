@@ -407,6 +407,10 @@ class ChartEvidence(BaseModel):
         default_factory=list, description=_FORECASTS_DESCRIPTION
     )
     threshold: float
+    scorable: bool | None = Field(
+        default=None,
+        description="Eligible before review warm-up. Null when eligibility is unknown.",
+    )
     alarm: bool
     muted: bool = Field(default=False, description=_MUTED_DESCRIPTION)
     created: datetime = Field(description="When it was stored; part of the cursor.")
@@ -441,5 +445,9 @@ class Evidence(BaseModel):
         default_factory=list, description=_FORECASTS_DESCRIPTION
     )
     threshold: float
+    scorable: bool | None = Field(
+        default=None,
+        description="Eligible before review warm-up. Null when eligibility is unknown.",
+    )
     alarm: bool
     muted: bool = Field(default=False, description=_MUTED_DESCRIPTION)

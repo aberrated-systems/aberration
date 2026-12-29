@@ -1,8 +1,9 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from off_key_core.auth.agents import OPEN_TO_AGENTS, STARTS_SERVICES
 from off_key_core.db.models import Agent, User
+from off_key_core.schemas.alarm_review import MonitorAlarmQuery, MonitorAlarmReview
 from off_key_core.schemas.components import (
     ComponentGraphMonitorCreate,
     ComponentGraphMonitorStarted,
@@ -16,6 +17,8 @@ from off_key_core.schemas.pipelines import (
     PipelineWorkspace,
 )
 from off_key_core.schemas.radar import RadarServiceLabel
+from off_key_domain.services.alarm_review import review_monitor
+from off_key_domain.services.data import CatalogueDataService
 from off_key_domain.services.orchestration.ended_monitors import (
     MAX_ENDED,
     EndedMonitors,
@@ -26,6 +29,7 @@ from off_key_domain.services.orchestration.radar import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...providers import (
+    get_catalogue_data_service,
     get_component_graph_monitor_starter,
     get_ended_monitors,
     get_radar_orchestration_service,
@@ -134,6 +138,38 @@ async def get_monitor(
     if not detail:
         raise HTTPException(404, "RADAR service not found")
     return detail
+
+
+@router.get(
+    "/{monitor_id}/alarms",
+    response_model=MonitorAlarmReview,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+@shared_limit_fetch
+async def get_monitor_alarms(
+    request: Request,
+    monitor_id: str,
+    query: Annotated[MonitorAlarmQuery, Query()],
+    service: RadarOrchestrationService = Depends(get_radar_orchestration_service),
+    data: CatalogueDataService = Depends(get_catalogue_data_service),
+):
+    """Review episodes, muted firings and scored time in retained evidence."""
+    detail = await service.get_radar_service(monitor_id)
+    if not detail:
+        raise HTTPException(404, "RADAR service not found")
+    monitor = MonitorDetail.model_validate(detail)
+    if not monitor.stream_ids:
+        raise HTTPException(
+            409, "The monitor watches no reading the catalogue still has."
+        )
+    observations = data.alarm_observations(
+        stream_ids=monitor.stream_ids,
+        service_id=monitor_id,
+        start=query.start,
+        end=query.end,
+        limit=query.limit,
+    )
+    return await review_monitor(monitor, query, observations)
 
 
 @router.patch("/{monitor_id}", response_model=MonitorName)

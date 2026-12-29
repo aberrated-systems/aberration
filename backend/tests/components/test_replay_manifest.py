@@ -2,12 +2,14 @@
 
 from hashlib import sha256
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from off_key_core.components import handle_host_call
 from off_key_core.db.models import User
 from off_key_core.schemas.components import GraphReplayCreate
+from off_key_domain.services.components.graph_inputs import Column, GraphInputs
+from off_key_domain.services.components.graph_runs import GraphRunAccess
 from off_key_domain.services.components.library import ComponentLibrary
 from off_key_domain.services.components.sandbox import Ran
 
@@ -29,16 +31,26 @@ async def replay(request, labels=None):
     sandbox = AsyncMock()
     tick = {
         "time": 1000,
-        "ports": {},
+        "ports": {"x": 123.5},
         "attributions": [{"node": "a", "score": 1.0, "feature_scores": [1.0]}],
     }
     sandbox.replay_graph.return_value = Ran(lines=[HEADER, tick])
     library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
-    library._resolve_graph_artifacts = AsyncMock(return_value={})
-    library._load_dataset_columns = AsyncMock(
-        return_value=({"x": [(1000, 123.5)]}, labels)
-    )
-    return await library.replay_graph(User(), request)
+    library.session.add = Mock()
+    library.session.add_all = Mock()
+    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+    with (
+        patch(
+            "off_key_domain.services.components.graph_inputs._dataset_inputs",
+            AsyncMock(
+                return_value=GraphInputs(
+                    {"x": Column([(1000, 123.5)])}, None, labels=labels
+                )
+            ),
+        ),
+        patch("off_key_domain.services.components.graph_runs.save_run", AsyncMock()),
+    ):
+        return await library.replay_graph(GraphRunAccess(User(), True), request)
 
 
 async def test_inline_manifest_fingerprints_the_csv_without_raw_values(
@@ -171,8 +183,32 @@ async def test_replay_reports_the_revision_used_by_the_host_call(monkeypatch):
     sandbox = AsyncMock()
     sandbox.replay_graph.side_effect = run
     library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
-    library._resolve_graph_artifacts = AsyncMock(return_value={})
+    library.session.add = Mock()
+    library.session.add_all = Mock()
+    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
     result = await library.replay_graph(
-        User(), GraphReplayCreate(graph=GRAPH, readings_csv=CSV)
+        GraphRunAccess(User(), True), GraphReplayCreate(graph=GRAPH, readings_csv=CSV)
     )
     assert result.manifest.model_revisions == {"chosen": "weights-a"}
+
+
+async def test_inline_replay_manifest_keeps_max_stale_ms():
+    sandbox = AsyncMock()
+    sandbox.replay_graph.return_value = Ran(
+        lines=[HEADER, {"time": 1000, "ports": {}}, {"time": 2000, "ports": {}}]
+    )
+    library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
+    library.session.add = Mock()
+    library.session.add_all = Mock()
+    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+    result = await library.replay_graph(
+        GraphRunAccess(User(), True),
+        GraphReplayCreate(
+            graph=GRAPH,
+            readings_csv="time,x\n1000,1.0\n2000,\n",
+            max_stale_ms=1000,
+        ),
+    )
+    assert result.manifest.source == "inline"
+    assert result.manifest.max_stale_ms == 1000
+    assert result.coverage.max_stale_ms == 1000

@@ -47,6 +47,7 @@ Build, extend and verify the platform.
 - [Developer setup](development/setup.md)
 - [Local deployment](development/local-deployment.md)
 - [Architecture](development/architecture.md)
+- [Agent-first architecture](development/agent-architecture.md)
 - [Monitoring pipelines](development/monitoring-pipelines.md)
 - [Dojo as a testbed](development/dojo.md)
 - [Testing and debugging](development/testing-debugging.md)

@@ -22,7 +22,7 @@ from off_key_core.schemas.conversations import (
 from off_key_domain.services.pipelines.conversations import ConversationService
 
 from ...providers import get_conversation_service
-from ..access import current_member, require_permission
+from ..access import acting_for, current_member, require_permission
 from ..errors import DomainErrorRoute
 
 router = APIRouter(
@@ -82,6 +82,7 @@ async def create_conversation(
 )
 async def get_conversation(
     conversation_id: str,
+    request: Request,
     after: int | None = Query(
         None, description="Only messages newer than this message id."
     ),
@@ -89,7 +90,9 @@ async def get_conversation(
     service: ConversationService = Depends(get_conversation_service),
 ):
     """A conversation and its messages."""
-    return await service.read(caller, conversation_id, after)
+    member = acting_for(request) if isinstance(caller, Agent) else caller
+    may_use_dojo = member is None or Permission.use_dojo in member.permissions
+    return await service.read(caller, conversation_id, after, may_use_dojo=may_use_dojo)
 
 
 @router.post(

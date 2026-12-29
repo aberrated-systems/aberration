@@ -40,6 +40,9 @@ from .base import Base
 from .components import ComponentPolicyRule as ComponentPolicyRule
 from .components import ComponentPromotion as ComponentPromotion
 from .components import ComponentReplay as ComponentReplay
+from .components import GraphRun as GraphRun
+from .components import GraphRunChunk as GraphRunChunk
+from .components import GraphRunSnapshot as GraphRunSnapshot
 from .components import LibraryComponent as LibraryComponent
 from .conversations import DesignConversation as DesignConversation
 from .conversations import DesignMessage as DesignMessage

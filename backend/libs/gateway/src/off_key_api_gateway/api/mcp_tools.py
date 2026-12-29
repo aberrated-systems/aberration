@@ -20,6 +20,8 @@ from urllib.parse import quote
 import anyio
 import httpx2
 from off_key_core.schemas.agents import AgentProfile
+from off_key_core.schemas.alarm_review import AlarmPolicy, MonitorAlarmQuery
+from off_key_core.schemas.components import GraphRecordingQuery, GraphRunReplay
 from off_key_core.schemas.conversations import Reference
 from off_key_core.utils.timestamps import parse_utc_timestamp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -65,9 +67,15 @@ fix what `build_log` says in the next version with the latest id as \
 component; a passing replay moves a draft to `tested`.
    - replay_graph replays a full multi-node `aberration.graph/1` graph over \
 live history (`days`) or a Dojo dataset (`dataset_id`). Pass `faults` to \
-inject synthetic faults into a labelled dataset copy and get precision, \
+inject synthetic faults into a labelled dataset copy and get label matches, \
 recall, and detection delay in `label_evaluation` (plus `peak_attributions` \
-and per-firing `attributions` for multivariate models).
+and per-firing `attributions` for multivariate models). Check `coverage` \
+before judging a replay. `passed` means the loaded ticks ran. Report the \
+scored range and count, truncation and any excluded labels. Keep the `run_id` \
+for get_graph_run and get_graph_run_recording. Compare alternatives on the \
+same inputs with replay_graph_run. Use alarms.episodes_per_day and \
+evaluated_seconds with the same max_gap_ms and warmup_ticks on both paths. \
+Unlabelled time cannot establish false alarms.
 5. Promoting and starting a monitor:
    - request_component_review hands a `tested` component to the promotion \
 policy for `shadow` or `live` monitors.
@@ -89,9 +97,7 @@ at once, propose_labels suggests anomaly intervals for member review, and \
 delete_mine deletes Dojo datasets your key created once they are no longer \
 needed.
 
-Silence detection: a running monitor raises a `silence` alarm automatically \
-when a bound reading stays quiet past its usual cadence, and \
-get_monitor_alarms lists it.
+Use find_alarms for silence alarms. The episode review uses detector evidence.
 
 Chats: a member may ask you anything about their data in the web app, or talk \
 a new monitor through with you. Look before you answer: use get_system_health \
@@ -445,6 +451,7 @@ class InjectedFault(Args):
 
 
 class GraphReplayArgs(Args):
+    alarm_policy: AlarmPolicy = Field(default_factory=AlarmPolicy)
     graph: dict[str, Any] = Field(description="Pinned aberration.graph/1 document.")
     bindings: dict[str, list[str]] = Field(
         min_length=1,
@@ -485,7 +492,7 @@ class GraphReplayArgs(Args):
         max_length=20,
         description=(
             "Inject synthetic faults into a labelled Dojo dataset copy before "
-            "replaying, so `label_evaluation` scores precision, recall and delay."
+            "replaying, so `label_evaluation` scores label matches, recall and delay."
         ),
     )
 
@@ -494,8 +501,10 @@ class GraphReplayArgs(Args):
 async def replay_graph(api: Api, args: GraphReplayArgs):
     """Replay a pinned multi-node `aberration.graph/1` component graph over
     recorded telemetry or a Dojo dataset. Pass `faults` to inject synthetic
-    faults into a labelled dataset copy and score precision, recall, and
-    detection delay in `label_evaluation`."""
+    faults into a labelled dataset copy and score label matches, recall, and
+    detection delay in `label_evaluation`. Check `coverage` for per-input
+    limits, missing values and ticks eligible for scoring. Set alarm_policy
+    for the maximum gap and warm-up. Compare alarms.episodes_per_day."""
     dataset_id = args.dataset_id
     if args.faults:
         if dataset_id:
@@ -524,9 +533,50 @@ async def replay_graph(api: Api, args: GraphReplayArgs):
     }
     if dataset_id is not None:
         payload["dataset_id"] = dataset_id
+    if "alarm_policy" in args.model_fields_set:
+        payload["alarm_policy"] = args.alarm_policy.model_dump()
     if args.max_stale_ms is not None:
         payload["max_stale_ms"] = args.max_stale_ms
     return await api.post("/v1/components/replay-graph", payload)
+
+
+class GraphRunRef(Args):
+    run_id: str
+
+
+class RecordingArgs(GraphRecordingQuery):
+    run_id: str
+
+
+class RepeatGraphArgs(GraphRunReplay):
+    run_id: str
+
+
+@tool(GraphRunRef)
+async def get_graph_run(api: Api, args: GraphRunRef):
+    """Reopen a replay by run_id, including graph, bindings, ports and results."""
+    return await api.get(f"/v1/components/graph-runs/{_segment(args.run_id)}")
+
+
+@tool(RecordingArgs)
+async def get_graph_run_recording(api: Api, args: RecordingArgs):
+    """Read ports between inclusive Unix millisecond bounds. Continue with
+    next_start_ms as start_ms."""
+    query = _sent(args)
+    query.pop("run_id")
+    return await api.get(
+        f"/v1/components/graph-runs/{_segment(args.run_id)}/recording", query
+    )
+
+
+@tool(RepeatGraphArgs, changes=True)
+async def replay_graph_run(api: Api, args: RepeatGraphArgs):
+    """Create a new run on a prior replay's frozen data and hold policy."""
+    body = _sent(args)
+    body.pop("run_id")
+    return await api.post(
+        f"/v1/components/graph-runs/{_segment(args.run_id)}/replay", body
+    )
 
 
 def _bound(dataset: Mapping[str, Any]) -> dict[str, str]:
@@ -862,150 +912,18 @@ async def get_values(api: Api, args: Values):
 VALUES_PER_BUCKET = 12
 
 
-def _score(row: Mapping[str, Any]) -> float:
-    return row.get("anomaly_score") or 0.0
-
-
-class MonitorAlarms(Args):
+class MonitorAlarms(MonitorAlarmQuery):
     monitor_id: str = Field(description="Id of a monitor, as list_monitors gives it.")
-    limit: int = Field(
-        default=500,
-        ge=1,
-        le=2000,
-        description="How many of the newest alarmed observations to read.",
-    )
-
-
-ALARMS_LISTED = 20
-SEQUENCES = {"first", "last"}
-
-
-def _runs(results: list[dict], sequence: str, timestamp: str) -> list[dict]:
-    """Alarmed results in a row make one alarm: when it began and ended, and
-    the sequences it spans."""
-    episodes: list[dict[str, Any]] = []
-    for item in results:
-        if episodes and item[sequence] == episodes[-1]["last"] + 1:
-            episodes[-1] |= {"end": item[timestamp], "last": item[sequence]}
-            episodes[-1]["results"] += 1
-        else:
-            episodes.append(
-                {
-                    "start": item[timestamp],
-                    "end": item[timestamp],
-                    "results": 1,
-                    "first": item[sequence],
-                    "last": item[sequence],
-                }
-            )
-    return episodes
-
-
-def _public(episode: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in episode.items() if key not in SEQUENCES}
-
-
-def _primary_attributions(row: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Sorted per-sensor attributions from the highest-scoring attributed detector."""
-    detectors = row.get("detector_results")
-    if not isinstance(detectors, list):
-        return []
-    best_score = -math.inf
-    best_items: list[dict[str, Any]] = []
-    for detector in detectors:
-        if not isinstance(detector, Mapping):
-            continue
-        raw_attrs = detector.get("attributions")
-        if not isinstance(raw_attrs, list) or not raw_attrs:
-            continue
-        raw_score = detector.get("score")
-        score = (
-            float(raw_score)
-            if isinstance(raw_score, int | float) and not isinstance(raw_score, bool)
-            else -math.inf
-        )
-        items = [
-            {
-                "target": item["target"],
-                "score": item["score"],
-                "share": item["share"],
-            }
-            for item in raw_attrs
-            if isinstance(item, Mapping)
-            and isinstance(item.get("target"), str)
-            and isinstance(item.get("score"), int | float)
-            and not isinstance(item.get("score"), bool)
-            and isinstance(item.get("share"), int | float)
-            and not isinstance(item.get("share"), bool)
-        ]
-        if items and (not best_items or score > best_score):
-            best_score = score
-            best_items = sorted(
-                items,
-                key=lambda entry: (-float(entry["share"]), -float(entry["score"])),
-            )
-    return best_items
 
 
 @tool(MonitorAlarms)
 async def get_monitor_alarms(api: Api, args: MonitorAlarms):
-    """The alarms a running monitor raised, or in shadow would have raised, in
-    the shape of a test's: when each began and ended, how many results it
-    spans, its highest score against the threshold, and per-sensor
-    `attributions` for multivariate models, the newest last. `muted` says it
-    alerted nobody. Read the values around one with get_values, and compare
-    the count per day with the test behind the monitor."""
-    monitor_id = _segment(args.monitor_id)
-    monitor = await api.get(f"/v1/monitors/{monitor_id}")
-    readings = monitor.get("reading_ids") or []
-    if not readings:
-        raise ApiRefusal(409, "The monitor watches no reading the catalogue still has.")
-    rows = await api.get(
-        "/v1/evidence/chart",
-        {
-            "reading_id": readings,
-            "monitor_id": args.monitor_id,
-            "alarm": "true",
-            "limit": args.limit,
-        },
-    )
-    episodes = _runs(rows, "sequence_number", "timestamp")
-    owner = {
-        sequence: episode["first"]
-        for episode in episodes
-        for sequence in range(episode["first"], episode["last"] + 1)
-    }
-    peaks: dict[int, dict] = {}
-    for item in rows:
-        first = owner[item["sequence_number"]]
-        if first not in peaks or _score(item) > _score(peaks[first]):
-            peaks[first] = item
-    listed = []
-    for episode in episodes[-ALARMS_LISTED:]:
-        peak = peaks[episode["first"]]
-        entry = _public(episode) | {
-            "score": peak.get("anomaly_score"),
-            "threshold": peak.get("threshold"),
-            "muted": peak.get("muted", False),
-        }
-        attributions = _primary_attributions(peak)
-        if attributions:
-            entry["attributions"] = attributions
-        listed.append(entry)
-    answer = {
-        "monitor_id": args.monitor_id,
-        "shadow": monitor.get("shadow", False),
-        "running_since": monitor.get("created_at"),
-        "count": len(episodes),
-        "listed": listed,
-        "complete": len(rows) < args.limit,
-    }
-    if not episodes:
-        answer["note"] = (
-            "No alarm yet. get_monitor says whether it scores already or is "
-            "still learning."
-        )
-    return answer
+    """Review a monitor's episodes, muted firings, gaps and evaluated seconds.
+    Pass the replay's alarms.policy fields for a comparison. The limit includes
+    quiet ticks. Check complete and the time bounds before drawing conclusions."""
+    query = _sent(args)
+    query.pop("monitor_id")
+    return await api.get(f"/v1/monitors/{_segment(args.monitor_id)}/alarms", query)
 
 
 ALARMS_FOUND = 50

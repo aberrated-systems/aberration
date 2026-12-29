@@ -2,6 +2,10 @@
 
 Service boundaries, end-to-end execution flows, startup readiness and cross-package contracts. Read [How it works](../how-it-works.md) first for a high-level introduction.
 
+For the boundary between the platform, agent harnesses and operator control,
+see [Agent-first architecture](agent-architecture.md) and the
+[implementation roadmap](agent-roadmap.md).
+
 ## Runtime topology
 
 Aberration runs as four primary containers (plus optional model inference and local development fixtures) coordinated through a single PostgreSQL + TimescaleDB database:

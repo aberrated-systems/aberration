@@ -154,17 +154,27 @@ def test_graph_part_merges_save_graph_and_replay_graph_and_formats_in_said():
             "dataset_id": "ds-1",
         },
         {
+            "run_id": "run-oven",
             "ticks": 1440,
+            "coverage": {"scored_ticks": 940, "truncated": True},
             "passed": True,
             "start": "2026-12-19T00:00:00Z",
             "end": "2026-12-20T00:00:00Z",
             "fired_count": 3,
             "fired_per_day": 3.0,
+            "alarms": {
+                "count": 2,
+                "evaluated_seconds": 54000,
+                "gap_seconds": 32400,
+                "listed": [],
+                "gaps": [],
+            },
             "label_evaluation": {
                 "total_labels": 4,
                 "caught": 3,
                 "missed": 1,
-                "false_firings": 0,
+                "unmatched_firings": 0,
+                "labelled_firing_fraction": 1.0,
                 "precision": 1.0,
                 "recall": 0.75,
                 "detection_delays_seconds": [12.0, 18.0, 24.0],
@@ -179,14 +189,39 @@ def test_graph_part_merges_save_graph_and_replay_graph_and_formats_in_said():
     assert graph_part["bindings"] == {"zones": ["oven/z1", "oven/z2"]}
     assert graph_part["layout"] == {"zones": {"x": 40, "y": 80}}
     assert graph_part["replay"]["ticks"] == 1440
+    assert graph_part["replay"]["coverage"]["scored_ticks"] == 940
     assert graph_part["replay"]["fired_count"] == 3
     assert graph_part["replay"]["label_evaluation"]["recall"] == 0.75
 
     message = DesignMessage(parts=parts)
     assert (
-        "[Graph shown: Oven guard (1 step, saved_graph_id g-oven, fired 3 times)]"
-        in said(message)
+        "[Graph shown: Oven guard (1 step, saved_graph_id g-oven, run_id run-oven, "
+        "fired 3 times, 2 episodes in 54000 scored seconds, 32400 seconds uncovered, "
+        "940 of 1440 ticks scored, input history truncated)]" in said(message)
     )
+
+
+def test_reopened_graph_keeps_the_correct_id_when_comparing_runs():
+    shown = Shown()
+    original = {"title": "Original", "nodes": []}
+    shown.saw(
+        "save_graph", {}, {"id": "other", "name": "Other", "graph": {"title": "Other"}}
+    )
+    shown.saw(
+        "get_graph_run",
+        {"run_id": "a"},
+        {
+            "graph": original,
+            "bindings": {"x": ["r"]},
+            "result": {"run_id": "a", "fired_count": 1},
+        },
+    )
+    shown.saw("replay_graph_run", {"run_id": "a"}, {"run_id": "b", "fired_count": 2})
+    part = next(p for p in shown.parts("Repeated.") if p["type"] == "graph")
+    assert part["replay"]["run_id"] == "b"
+    assert part["graph"] == original and part["name"] == "Original"
+    assert "saved_graph_id" not in part
+    assert "run_id b" in said(DesignMessage(parts=[part]))
 
 
 def test_replay_manifest_stays_with_its_graph_and_is_not_reused_for_an_edit():
@@ -200,3 +235,88 @@ def test_replay_manifest_stays_with_its_graph_and_is_not_reused_for_an_edit():
     assert "replay" not in shown.graph_part
     shown.saw("replay_graph", {"graph": graph}, {"ticks": 2})
     assert "saved_graph_id" not in shown.graph_part
+
+
+def test_replay_graph_run_keeps_graph_and_bindings_from_manifest():
+    shown = Shown()
+    base = {"title": "Base", "nodes": [{"id": "a", "settings": {"limit": 1}}]}
+    cand = {"title": "Cand", "nodes": [{"id": "a", "settings": {"limit": 2}}]}
+    shown.saw(
+        "replay_graph_run",
+        {"run_id": "a", "graph": None},
+        {
+            "run_id": "b",
+            "ticks": 10,
+            "manifest": {"graph": base, "bindings": {"x": ["r-1"]}},
+        },
+    )
+    assert shown.graph_part["graph"] == base
+    assert shown.graph_part["bindings"] == {"x": ["r-1"]}
+    shown.saw(
+        "replay_graph_run",
+        {"run_id": "a", "graph": cand},
+        {
+            "run_id": "c",
+            "ticks": 10,
+            "manifest": {"graph": cand, "bindings": {"x": ["r-1"]}},
+        },
+    )
+    assert shown.graph_part["graph"] == cand
+    assert shown.graph_part["bindings"] == {"x": ["r-1"]}
+    assert shown.graph_part["replay"]["run_id"] == "c"
+
+
+async def test_hosted_assistant_without_member_dojo_permission_hides_card_labels():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from off_key_api_gateway.api.v1.conversations import get_conversation
+    from off_key_core.auth.permissions import Permission
+    from off_key_core.db.models import Agent
+    from off_key_core.schemas.conversations import GraphPart, MessageView
+    from off_key_domain.services.pipelines.conversations import ConversationService
+
+    manifest = {"dataset_id": "ds-1", "labels_digest": "sha256:abc"}
+    view = MessageView(
+        id=1,
+        author="agent",
+        author_name="Assistant",
+        parts=[
+            GraphPart(
+                graph={"title": "Test"},
+                replay={
+                    "label_evaluation": {"recall": 1.0},
+                    "manifest": manifest,
+                },
+            )
+        ],
+        created_at=datetime.now(UTC),
+    )
+    session = SimpleNamespace(scalars=AsyncMock())
+    service = ConversationService(session)
+    await service._filter_graph_scores(Agent(), [view], may_use_dojo=False)
+    replay = view.parts[0].replay
+    assert "label_evaluation" not in replay
+    assert "labels_digest" not in replay["manifest"]
+    assert manifest["labels_digest"] == "sha256:abc"
+    session.scalars.assert_not_awaited()
+
+    member_without_dojo = SimpleNamespace(
+        id="u-1", permissions={Permission.manage_monitors}
+    )
+    request = SimpleNamespace(state=SimpleNamespace(acting_for=member_without_dojo))
+    fake_service = SimpleNamespace(read=AsyncMock(return_value="ok"))
+    await get_conversation(
+        "conv-1",
+        request,
+        after=None,
+        caller=Agent(),
+        service=fake_service,
+    )
+    fake_service.read.assert_awaited_once_with(
+        fake_service.read.await_args.args[0],
+        "conv-1",
+        None,
+        may_use_dojo=False,
+    )

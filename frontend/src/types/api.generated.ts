@@ -91,12 +91,34 @@ export type AlarmDetail = {
   evidence?: ChartEvidence | null;
 };
 
+export type AlarmEpisode = {
+  start: string;
+  end: string;
+  results: number;
+  muted: boolean;
+  muted_ticks: number;
+  score: number | null;
+  threshold: number | null;
+  attributions: Array<FeatureAttribution>;
+};
+
+export type AlarmGap = {
+  start: string;
+  end: string;
+  reasons: Array<"warmup" | "unavailable" | "unknown" | "sequence_gap" | "time_gap">;
+};
+
 export type AlarmPage = {
   items: Array<Alarm>;
   next: AlarmCursor | null;
   summary: AlarmSummary;
   readings: Array<AlarmReadingCount>;
   unknown_reading_ids: Array<string>;
+};
+
+export type AlarmPolicy = {
+  max_gap_ms: number;
+  warmup_ticks: number;
 };
 
 export type AlarmQuery = {
@@ -116,6 +138,30 @@ export type AlarmReadingCount = {
   device_label: string | null;
   label: string;
   count: number;
+};
+
+export type AlarmReview = {
+  policy: AlarmPolicy;
+  start: string | null;
+  end: string | null;
+  ticks: number;
+  evaluated_ticks: number;
+  warmup_ticks: number;
+  unavailable_ticks: number;
+  unknown_ticks: number;
+  evaluated_seconds: number;
+  gap_seconds: number;
+  gap_count: number;
+  gaps: Array<AlarmGap>;
+  firing_ticks: number;
+  muted_ticks: number;
+  excluded_firing_ticks: number;
+  excluded_muted_ticks: number;
+  excluded: Array<ExcludedFiring>;
+  count: number;
+  listed: Array<AlarmEpisode>;
+  episodes_per_day: number | null;
+  false_alarms_per_day: number | null;
 };
 
 export type AlarmSelection = {
@@ -183,6 +229,7 @@ export type ChartEvidence = {
   detector_inputs: Array<DetectorInputs>;
   forecasts: Array<ForecastEvidence>;
   threshold: number;
+  scorable?: boolean | null;
   alarm: boolean;
   muted: boolean;
   created: string;
@@ -382,7 +429,14 @@ export type Evidence = {
   detector_inputs: Array<DetectorInputs>;
   forecasts: Array<ForecastEvidence>;
   threshold: number;
+  scorable?: boolean | null;
   alarm: boolean;
+  muted: boolean;
+};
+
+export type ExcludedFiring = {
+  time: string;
+  reason: "warmup" | "unavailable" | "unknown";
   muted: boolean;
 };
 
@@ -447,7 +501,36 @@ export type GraphPart = {
   replay?: Record<string, unknown> | null;
 };
 
+export type GraphRecordingPage = {
+  run_id: string;
+  ticks: Array<GraphRecordingTick>;
+  next_start_ms: number | null;
+};
+
+export type GraphRecordingTick = {
+  time: number;
+  ports: Record<string, unknown>;
+};
+
+export type GraphReplayCoverage = {
+  requested: ReplayWindow;
+  available: ReplayWindow | null;
+  tick_limit: number;
+  per_input_limit: number | null;
+  truncated: boolean;
+  max_stale_ms: number | null;
+  loaded_ticks: number;
+  executed: ReplayWindow | null;
+  scored: ReplayWindow | null;
+  scored_ticks: number;
+  incomplete_ticks: number;
+  scored_firings: number;
+  inputs: Record<string, ReplayInputCoverage>;
+  notes: Array<string>;
+};
+
 export type GraphReplayCreate = {
+  alarm_policy?: AlarmPolicy;
   graph: Record<string, unknown>;
   bindings?: Record<string, Array<string>> | null;
   readings_csv?: string | null;
@@ -459,9 +542,11 @@ export type GraphReplayCreate = {
 
 export type GraphReplayLabels = {
   total_labels: number;
+  excluded_labels: Array<ReplayWindow>;
   caught: number;
   missed: number;
-  false_firings: number;
+  unmatched_firings: number;
+  labelled_firing_fraction: number | null;
   detection_delays_seconds: Array<number>;
   precision: number | null;
   recall: number | null;
@@ -485,19 +570,41 @@ export type GraphReplayManifest = {
 
 export type GraphReplayView = {
   manifest: GraphReplayManifest;
+  run_id: string;
   ticks: number;
   passed: boolean;
   failure: ReplayFailure | null;
+  coverage: GraphReplayCoverage;
+  alarms: AlarmReview;
   fired_count: number;
   fired_per_day: number | null;
-  fired: Array<FiredAt>;
   dataset_id: string | null;
   start: string;
   end: string;
   seconds: number;
   label_evaluation?: GraphReplayLabels | null;
+  fired: Array<FiredAt>;
   peak_attributions: Array<FeatureAttribution>;
   recording?: string | null;
+};
+
+export type GraphRunReplay = {
+  graph?: Record<string, unknown> | null;
+};
+
+export type GraphRunView = {
+  id: string;
+  source_run_id: string | null;
+  created_at: string;
+  requested_by: string;
+  graph: Record<string, unknown>;
+  bindings: Record<string, Array<string>> | null;
+  inputs_digest: string;
+  runtime_revision: string;
+  host_version: string | null;
+  fuel: number;
+  ports: Array<string>;
+  result: GraphReplayView;
 };
 
 export type HTTPValidationError = {
@@ -733,6 +840,34 @@ export type MessageView = {
   created_at: string;
 };
 
+export type MonitorAlarmReview = {
+  policy: AlarmPolicy;
+  start: string | null;
+  end: string | null;
+  ticks: number;
+  evaluated_ticks: number;
+  warmup_ticks: number;
+  unavailable_ticks: number;
+  unknown_ticks: number;
+  evaluated_seconds: number;
+  gap_seconds: number;
+  gap_count: number;
+  gaps: Array<AlarmGap>;
+  firing_ticks: number;
+  muted_ticks: number;
+  excluded_firing_ticks: number;
+  excluded_muted_ticks: number;
+  excluded: Array<ExcludedFiring>;
+  count: number;
+  listed: Array<AlarmEpisode>;
+  episodes_per_day: number | null;
+  false_alarms_per_day: number | null;
+  monitor_id: string;
+  shadow: boolean;
+  running_since: string | null;
+  complete: boolean;
+};
+
 export type MonitorName = {
   id: string;
   display_name: string;
@@ -882,6 +1017,15 @@ export type ReplayFailure = {
   reason: string;
 };
 
+export type ReplayInputCoverage = {
+  binding: string | null;
+  available: ReplayWindow | null;
+  loaded: ReplayWindow | null;
+  loaded_values: number;
+  truncated: boolean;
+  missing_ticks: number;
+};
+
 export type ReplayPart = {
   type: "replay";
   component_id: string;
@@ -918,6 +1062,11 @@ export type ReplayView = {
   seconds: number;
   requested_by: string;
   created_at: string;
+};
+
+export type ReplayWindow = {
+  start: string;
+  end: string;
 };
 
 export type RetentionPolicyStatus = {

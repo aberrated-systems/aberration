@@ -261,6 +261,7 @@ def test_component_graph_result_projects_to_evidence_and_anomalies(tmp_path: Pat
         assert len(prepared_normal.evidence) == 1
         assert prepared_normal.evidence[0]["strategy"] == "component_graph"
         assert prepared_normal.evidence[0]["sequence_number"] == 1
+        assert prepared_normal.evidence[0]["scorable"] is True
         assert prepared_normal.evidence[0]["alarm"] is False
         assert prepared_normal.anomalies == []
 
@@ -290,11 +291,19 @@ def test_component_graph_result_projects_to_evidence_and_anomalies(tmp_path: Pat
         assert prepared_shadow.evidence[0]["alarm"] is False
         assert prepared_shadow.evidence[0]["muted"] is True
         assert prepared_shadow.anomalies == []
+        held = shadow_service.process_data_point({}, timestamp=now.timestamp() + 7.0)
+        held.readings = {"reading-temp-1": now}
+        assert projector.prepare(held).evidence[0]["scorable"] is True
+        missing = shadow_service.process_data_point(
+            {}, timestamp=now.timestamp() + 7.001
+        )
+        missing.readings = {"reading-temp-1": now}
+        assert projector.prepare(missing).evidence[0]["scorable"] is False
     finally:
         shadow_service.shutdown()
 
 
-def test_extract_events_ignores_wired_intermediate_events_and_preserves_alarm_window():
+def test_terminal_events_ignores_wired_intermediate_events_and_preserves_alarm_window():
     from off_key_core.components.events import terminal_events, wired_sources
     from off_key_radar.component_detector import _extract_score
 

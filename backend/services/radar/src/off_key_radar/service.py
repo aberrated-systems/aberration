@@ -167,6 +167,7 @@ class RadarService:
                 inputs=self.config.bindings,
                 timing=self.config.timing(),
                 held=self.config.held_seconds,
+                max_stale_ms=self.config.component_graph.max_stale_ms,
                 coverage=self.coverage,
                 clock=self.log_clock,
                 monotonic=self.log_clock,

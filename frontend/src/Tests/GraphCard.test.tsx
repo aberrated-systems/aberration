@@ -110,7 +110,7 @@ describe("GraphPreviewSvg & GraphCard", () => {
           total_labels: 4,
           caught: 3,
           missed: 1,
-          false_firings: 0,
+          unmatched_firings: 0,
           precision: 1.0,
           recall: 0.75,
           detection_delays_seconds: [12, 18, 24],

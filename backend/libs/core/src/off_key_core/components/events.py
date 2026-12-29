@@ -1,8 +1,25 @@
-"""Terminal event and alarm semantics for graph replay and live monitoring."""
+"""Read input lanes and terminal events in both record and stream mode."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
+
+
+def missing_inputs(
+    ports: Mapping[str, Any], inputs: Mapping[str, Sequence[str]]
+) -> Iterator[str]:
+    """Report each required lane missing after the host applied its hold policy."""
+    for input_id, columns in inputs.items():
+        raw = ports.get(input_id)
+        values = raw if isinstance(raw, list) else (raw,)
+        for lane, column in enumerate(columns):
+            value = values[lane] if lane < len(values) else None
+            if (
+                not isinstance(value, int | float)
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+            ):
+                yield column
 
 
 def wired_sources(graph: Mapping[str, Any]) -> frozenset[str]:
