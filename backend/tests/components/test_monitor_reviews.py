@@ -294,7 +294,9 @@ async def test_review_rechecks_drafts_dojo_visibility_and_dataset_erasure(
         assert (await client.get(url, headers=by["member"])).status_code == 403
         async with library.sessions.begin() as session:
             await session.execute(update(LibraryComponent).values(stage="draft"))
-        assert (await client.get(url, headers=by["other key"])).status_code == 404
+        hidden = await client.get(url, headers=by["other key"])
+        assert hidden.status_code == 404
+        assert hidden.json()["detail"] == "Monitor review not found."
         assert (await client.get(url, headers=by["key"])).status_code == 200
         async with library.sessions.begin() as session:
             await session.execute(
@@ -472,3 +474,62 @@ async def test_history_needs_no_dojo_grant_and_inline_values_cannot_claim_readin
             },
         )
         assert decided.status_code == 200, decided.text
+
+
+async def test_capture_shadow_closes_stream_on_early_validation_error():
+    from types import SimpleNamespace
+
+    import pytest
+    from off_key_core.schemas.monitor_reviews import MonitorReviewCreate
+    from off_key_core.schemas.pipelines import MonitorDetail
+    from off_key_domain.errors import ValidationError
+    from off_key_domain.services.components.monitor_reviews import _capture_shadow
+
+    closed = False
+
+    async def stream(**_kwargs):
+        nonlocal closed
+        try:
+            yield {
+                "newest_rank": 1,
+                "strategy": "component_graph",
+                "alarm": True,
+                "muted": False,
+                "timestamp": START,
+                "sequence_number": 1,
+                "scorable": True,
+                "anomaly_score": 1.0,
+                "threshold": 1.0,
+                "detector_results": [],
+            }
+        finally:
+            closed = True
+
+    data = SimpleNamespace(alarm_observations=stream)
+    monitor = MonitorDetail.model_validate(
+        {
+            "id": "m-1",
+            "name": "shadow",
+            "status": True,
+            "shadow": True,
+            "stream_ids": ["r-1"],
+            "configuration": {},
+        }
+    )
+    request = MonitorReviewCreate(
+        selected_run_id="run-a",
+        baseline_run_id="run-b",
+        shadow_monitor_id="m-1",
+        shadow_start=START,
+        shadow_end=START + timedelta(seconds=10),
+        objective="Check shadow",
+        constraints=["Keep false alarms low"],
+        protocol="Check 10 seconds",
+        cases=[],
+        recommendation={"action": "request_data", "note": "Need more time"},
+    )
+    run = SimpleNamespace(result={"alarms": {"policy": {}}})
+
+    with pytest.raises(ValidationError, match="outside shadow mode"):
+        await _capture_shadow(data, monitor, request, run)
+    assert closed
