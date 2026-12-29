@@ -1570,6 +1570,7 @@ class MonitorDecision(TypedDict):
     expected_revision: int
     version_digest: str
     outcome: Literal["approve", "decline"]
+    # Use 1 to 1000 characters.
     note: str
 
 
@@ -1634,6 +1635,7 @@ class MonitorRationale(TypedDict):
 
 class MonitorRecommendation(TypedDict):
     action: Literal["request_data", "propose_revision", "request_approval"]
+    # Use 1 to 1000 characters.
     note: str
     expected_revision: int
 
@@ -1655,14 +1657,18 @@ class MonitorRecord(TypedDict):
 
 
 class MonitorReviewCreate(TypedDict):
+    # Use 1 to 1000 characters.
     objective: str
+    # Up to 8 constraints, each at most 1000 characters.
     constraints: list[str]
+    # Use 1 to 1000 characters.
     protocol: str
     selected_run_id: str
     baseline_run_id: str
     shadow_monitor_id: str
     shadow_start: str
     shadow_end: str
+    # Up to 12 cases.
     cases: list[ReviewCase]
     recommendation: Recommendation
 
@@ -1970,6 +1976,7 @@ class RecentValues(TypedDict):
 
 class Recommendation(TypedDict):
     action: Literal["request_data", "propose_revision", "request_approval"]
+    # Use 1 to 1000 characters.
     note: str
 
 
@@ -1977,7 +1984,9 @@ class RecordedCase(TypedDict):
     source: Literal["selected", "baseline", "shadow"]
     stance: Literal["for", "against"]
     time_ms: int
+    # Choose 1 to 4 ports for a replay. Omit for shadow.
     ports: NotRequired[list[str] | None]
+    # Use 1 to 1000 characters.
     finding: str
     values: dict[str, Any] | None
     observation: ShadowObservation | None
@@ -1987,6 +1996,7 @@ class RecordedDecision(TypedDict):
     expected_revision: int
     version_digest: str
     outcome: Literal["approve", "decline"]
+    # Use 1 to 1000 characters.
     note: str
     author: ReviewAuthor
     created_at: str
@@ -2001,6 +2011,7 @@ class RecordedReading(TypedDict):
 
 class RecordedRecommendation(TypedDict):
     action: Literal["request_data", "propose_revision", "request_approval"]
+    # Use 1 to 1000 characters.
     note: str
     author: ReviewAuthor
     created_at: str
@@ -2143,7 +2154,9 @@ class ReviewCase(TypedDict):
     source: Literal["selected", "baseline", "shadow"]
     stance: Literal["for", "against"]
     time_ms: int
+    # Choose 1 to 4 ports for a replay. Omit for shadow.
     ports: NotRequired[list[str] | None]
+    # Use 1 to 1000 characters.
     finding: str
 
 

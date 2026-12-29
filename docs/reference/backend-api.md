@@ -557,6 +557,10 @@ review = client.create_monitor_review(
 )
 ```
 
+Keep the objective, protocol, each finding and each recommendation or decision
+note within 1000 characters each. Use up to 8 constraints of at most 1000
+characters each.
+
 The service reads the cited values itself. It accepts up to 12 cases sharing
 a 48,000-byte budget. A missing observation or unknown port returns 422.
 The findings are the author's interpretation. The stored values and shadow
@@ -575,6 +579,11 @@ Use `get_monitor_review` with the ID. Reopen `selected.run_id` and
 `baseline.run_id` with `get_graph_run` for their pinned graphs, full coverage
 and results. Use the same ID to add recommendations. Each one records its
 author and time and advances the revision. The original cases stay fixed.
+
+After checking the full evidence, an MCP client can use
+`get_monitor_review(review_id=review_id, summary=True)` to check the ID,
+revision, latest action and decision outcome without repeating the evidence.
+If the revision changed, reopen the full review before recommending an action.
 
 ```python
 review = client.get_monitor_review(review_id)

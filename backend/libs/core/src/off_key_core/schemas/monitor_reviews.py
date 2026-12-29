@@ -17,7 +17,9 @@ from .alarm_review import MonitorAlarmReview
 from .conversations import Identifier
 
 Text = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=1000),
+    Field(description="Use 1 to 1000 characters."),
 ]
 
 
@@ -29,7 +31,12 @@ class ReviewCase(_Body):
     source: Literal["selected", "baseline", "shadow"]
     stance: Literal["for", "against"]
     time_ms: int = Field(ge=-(2**63), le=2**63 - 1)
-    ports: list[Identifier] | None = Field(default=None, min_length=1, max_length=4)
+    ports: list[Identifier] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4,
+        description="Choose 1 to 4 ports for a replay. Omit for shadow.",
+    )
     finding: Text
 
     @model_validator(mode="after")
@@ -46,14 +53,16 @@ class Recommendation(_Body):
 
 class MonitorReviewCreate(_Body):
     objective: Text
-    constraints: list[Text] = Field(max_length=8)
+    constraints: list[Text] = Field(
+        max_length=8, description="Up to 8 constraints, each at most 1000 characters."
+    )
     protocol: Text
     selected_run_id: Identifier
     baseline_run_id: Identifier
     shadow_monitor_id: Identifier
     shadow_start: AwareDatetime
     shadow_end: AwareDatetime
-    cases: list[ReviewCase] = Field(max_length=12)
+    cases: list[ReviewCase] = Field(max_length=12, description="Up to 12 cases.")
     recommendation: Recommendation
 
     @model_validator(mode="after")

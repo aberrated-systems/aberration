@@ -1415,3 +1415,54 @@ async def test_get_monitor_alarms_includes_multivariate_attributions(
         {"target": "r-pressure", "score": 9.2, "share": 0.8},
         {"target": "r-temp", "score": 2.3, "share": 0.2},
     ]
+
+
+def test_review_limits_survive_clients_that_show_only_descriptions():
+    create = mcp_tools.TOOLS["create_monitor_review"]
+    append = mcp_tools.TOOLS["recommend_monitor_action"]
+    schema = create.schema()
+    fields = schema["properties"]
+    for field in ("cases", "constraints"):
+        assert f"{fields[field]['maxItems']} {field}" in create.description
+        assert str(fields[field]["maxItems"]) in fields[field]["description"]
+    assert "ports" in create.description and "shadow" in create.description
+    for tool, field in (
+        (create, fields["protocol"]),
+        (append, append.schema()["properties"]["note"]),
+    ):
+        assert f"{field['maxLength']} characters" in tool.description
+        assert str(field["maxLength"]) in field["description"]
+    assert (
+        "1000" in schema["$defs"]["Recommendation"]["properties"]["note"]["description"]
+    )
+
+
+def test_server_guidance_is_small_when_repeated_for_each_tool():
+    assert len(mcp_tools.INSTRUCTIONS) <= 500
+
+
+@pytest.mark.asyncio
+async def test_review_summary_checks_revision_without_repeating_evidence():
+    tool = mcp_tools.TOOLS["get_monitor_review"]
+    api = AsyncMock()
+    full = {
+        "id": "test",
+        "revision": 3,
+        "decision": None,
+        "cases": [{"finding": "quiet"}],
+        "recommendations": [{"action": "request_data", "note": "Check startup."}],
+    }
+    api.get.return_value = full
+    assert await tool.call(api, tool.arguments(review_id="test")) == full
+    result = await tool.call(api, tool.arguments(review_id="test", summary=True))
+    assert result == {
+        "id": "test",
+        "revision": 3,
+        "latest_action": "request_data",
+        "decision": None,
+    }
+    api.get.assert_called_with("/v1/components/monitor-reviews/test")
+    full["decision"] = {"outcome": "decline", "note": "Private deliberation"}
+    assert (await tool.call(api, tool.arguments(review_id="test", summary=True)))[
+        "decision"
+    ] == "decline"
