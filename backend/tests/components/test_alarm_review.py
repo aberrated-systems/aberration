@@ -122,3 +122,31 @@ def test_listing_limits_never_clip_episode_or_gap_counts():
     assert result.listed[0].start.timestamp() == 10
     assert result.listed[-1].end.timestamp() == 48
     assert result.gap_seconds == 48 and result.episodes_per_day is None
+
+
+def test_add_evidence_preserves_submillisecond_window_boundaries():
+    from datetime import UTC, datetime
+
+    from off_key_domain.services.alarm_review import add_evidence
+
+    first = datetime(2026, 12, 1, 0, 0, 1, 123600, tzinfo=UTC)
+    last = datetime(2026, 12, 1, 0, 0, 2, 123400, tzinfo=UTC)
+    review = AlarmReviewer(AlarmPolicy())
+    for seq, ts in enumerate((first, last), start=1):
+        add_evidence(
+            review,
+            {
+                "timestamp": ts,
+                "sequence_number": seq,
+                "strategy": "component_graph",
+                "scorable": True,
+                "alarm": False,
+                "muted": False,
+                "anomaly_score": 0.0,
+                "threshold": 1.0,
+                "detector_results": [],
+            },
+        )
+    result = review.result()
+    assert result.start == first
+    assert result.end == last

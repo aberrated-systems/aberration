@@ -1,5 +1,6 @@
 """Review one tested graph against a baseline and a matching shadow activation."""
 
+from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -164,28 +165,35 @@ async def _capture_shadow(
     observed: dict[int, ShadowObservation] = {}
 
     async def observations():
-        async for row in data.alarm_observations(
+        stream = data.alarm_observations(
             stream_ids=monitor.stream_ids,
             service_id=monitor.id,
             start=query.start,
             end=query.end,
             limit=query.limit,
-        ):
-            if row["newest_rank"] <= query.limit:
-                if row["strategy"] != "component_graph" or row["alarm"]:
-                    raise ValidationError(
-                        "The window contains decisions outside shadow mode."
-                    )
-                time_ms = round(row["timestamp"].timestamp() * 1000)
-                if time_ms in wanted:
-                    if time_ms in observed:
+        )
+        try:
+            async for row in stream:
+                if row["newest_rank"] <= query.limit:
+                    if row["strategy"] != "component_graph" or row["alarm"]:
                         raise ValidationError(
-                            "Choose a millisecond with a single shadow observation."
+                            "The window contains decisions outside shadow mode."
                         )
-                    observed[time_ms] = ShadowObservation.model_validate(row)
-            yield row
+                    time_ms = round(row["timestamp"].timestamp() * 1000)
+                    if time_ms in wanted:
+                        if time_ms in observed:
+                            raise ValidationError(
+                                "Choose a millisecond with a single shadow observation."
+                            )
+                        observed[time_ms] = ShadowObservation.model_validate(row)
+                yield row
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
-    review = await review_monitor(monitor, query, observations())
+    async with aclosing(observations()) as stream:
+        review = await review_monitor(monitor, query, stream)
     if observed.keys() != wanted:
         raise ValidationError("A cited shadow observation is missing from this window.")
     return review, observed
@@ -196,13 +204,22 @@ class MonitorReviews:
         self.library = library
         self.session = library.session
 
+    async def _check_dataset_labels(
+        self, access: GraphRunAccess, dataset_id: str | None, *, lock: bool = False
+    ) -> None:
+        if dataset_id is None:
+            return
+        dataset = await dataset_row(self.session, dataset_id, lock=lock)
+        if labels_hidden(dataset, access.caller):
+            raise ForbiddenError(
+                "Reviews of datasets with hidden labels are for members only."
+            )
+
     async def _runs(
         self,
         access: GraphRunAccess,
         selected_id: str,
         baseline_id: str,
-        *,
-        creating: bool = False,
     ) -> tuple[GraphRun, GraphRun, GraphRunSnapshot]:
         selected, snapshot = await self.library.require_graph_run(access, selected_id)
         baseline, other = await self.library.require_graph_run(access, baseline_id)
@@ -210,14 +227,7 @@ class MonitorReviews:
             raise ValidationError(
                 "Replay the baseline on the selected run's frozen inputs."
             )
-        if snapshot.dataset_id is not None:
-            dataset = await dataset_row(
-                self.session, snapshot.dataset_id, lock=creating
-            )
-            if labels_hidden(dataset, access.caller):
-                raise ForbiddenError(
-                    "Reviews of datasets with hidden labels are for members only."
-                )
+        await self._check_dataset_labels(access, snapshot.dataset_id)
         return selected, baseline, snapshot
 
     async def _readings(
@@ -292,7 +302,7 @@ class MonitorReviews:
         data: CatalogueDataService,
     ) -> MonitorReviewView:
         selected, baseline, snapshot = await self._runs(
-            access, request.selected_run_id, request.baseline_run_id, creating=True
+            access, request.selected_run_id, request.baseline_run_id
         )
         bindings = await self._readings(snapshot, selected)
         version = _version_digest(
@@ -325,6 +335,7 @@ class MonitorReviews:
             cases=await self._cases(request, selected, baseline, observed),
         )
         first = _recommendation(access.caller, request.recommendation, evidence)
+        await self._check_dataset_labels(access, snapshot.dataset_id, lock=True)
         row = MonitorReview(
             id=str(uuid4()),
             selected_run_id=selected.id,
@@ -346,7 +357,10 @@ class MonitorReviews:
         )
         if row is None:
             raise NotFoundError("Monitor review not found.")
-        await self._runs(access, row.selected_run_id, row.baseline_run_id)
+        try:
+            await self._runs(access, row.selected_run_id, row.baseline_run_id)
+        except NotFoundError:
+            raise NotFoundError("Monitor review not found.") from None
         return row
 
     async def get(self, access: GraphRunAccess, review_id: str) -> MonitorReviewView:

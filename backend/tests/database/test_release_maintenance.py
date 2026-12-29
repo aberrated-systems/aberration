@@ -1,10 +1,11 @@
 """Verify release locking, retries and migration transactions in isolated databases."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from aberration_core import deployment
 from off_key_core.db import collection_runtime
 from off_key_core.db.collection import lock_collection_configuration
@@ -30,6 +31,7 @@ from off_key_core.db.models import (
     MonitoringService,
     PipelineRun,
 )
+from off_key_core.db.workloads import RadarWorkload
 from off_key_core.schemas.radar import RadarStartConfig
 from off_key_domain.services.accounts.members import MemberService
 from off_key_domain.services.orchestration.monitor_intent import request_stops
@@ -39,9 +41,13 @@ from off_key_domain.services.orchestration.radar import (
 from off_key_domain.services.orchestration.radar_status import (
     derive_operational_status,
 )
+from off_key_domain.services.orchestration.radar_workloads import RadarWorkloadManager
+from off_key_domain.services.orchestration.reconciliation import (
+    RadarStatusReconciliationService,
+)
 from off_key_domain.services.pipelines import release
 from sqlalchemy import inspect, text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from tests.support.env import DATABASE_ENVIRONMENT, set_environment
 from tests.support.form_pipeline import (
@@ -652,6 +658,162 @@ async def test_abort_reopens_writes_and_stops_monitors_it_did_not_restart(
         await engine.dispose()
 
 
+@pytest_asyncio.fixture
+async def interrupted_resume(disposable_database, monkeypatch):
+    """The pool accepted the new generation before resume could attach it."""
+    set_environment(monkeypatch, DATABASE_ENVIRONMENT)
+    monkeypatch.setenv("TACTIC_RADAR_STARTUP_GRACE_SECONDS", "0")
+    monkeypatch.setenv("TACTIC_RADAR_IMAGE", TARGET_IMAGE)
+    with disposable_database.begin() as connection:
+        apply_migrations(connection)
+    engine = create_async_engine(
+        disposable_database.url.set(drivername="postgresql+asyncpg")
+    )
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    workloads = RadarWorkloadManager(sessions)
+    revision = "e" * 40
+    try:
+        config = form_launch(
+            service_name="broken-release", topics=["telemetry/charger-1/sine"]
+        )
+        async with sessions.begin() as session:
+            session.add_all(stored_revision(config))
+            await session.flush()
+            session.add(
+                MonitoringService(
+                    id="broken-id",
+                    service_name=config.service_name,
+                    topics=config.topics,
+                    launch_config=config.model_dump(mode="json"),
+                )
+            )
+            session.add(stored_run(config, "broken-id"))
+        async with sessions() as session:
+            orchestration = RadarOrchestrationService(session, workloads=workloads)
+            await deployment.begin(session, orchestration, revision)
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    workloads, "validate_started", AsyncMock(side_effect=TimeoutError)
+                )
+                with pytest.raises(TimeoutError):
+                    await deployment.resume(session, orchestration, revision)
+        workload = await workloads.find("broken-id")
+        assert workload is not None
+        yield sessions, workloads, workload.id, revision
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_abort_removes_unclaimed_work_before_releasing_readings(
+    interrupted_resume,
+):
+    sessions, workloads, workload_id, revision = interrupted_resume
+    async with sessions() as session:
+        result = await deployment.abort(session, revision)
+        assert result["not_restarted"] == ["broken-id"]
+        assert await workloads.get(workload_id) is None
+        assert not (await session.get(MonitoringService, "broken-id")).active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat", [False, True])
+async def test_release_resume_retry_fails_and_abort_stops_startup_exit(
+    interrupted_resume, heartbeat
+):
+    sessions, workloads, workload_id, revision = interrupted_resume
+    async with sessions.begin() as session:
+        if heartbeat:
+            service = await session.get(MonitoringService, "broken-id")
+            service.operational_stage = "waiting_for_data"
+            service.operational_status = {"stage": "waiting_for_data"}
+            service.operational_updated_at = datetime.now(UTC)
+        row = await session.get(RadarWorkload, workload_id)
+        row.state = "failed"
+        row.detail = "Startup failed"
+
+    async with sessions() as session:
+        orchestration = RadarOrchestrationService(session, workloads=workloads)
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="Startup failed"):
+                await deployment.resume(session, orchestration, revision)
+            operation = await session.get(
+                DeploymentMaintenance, 1, populate_existing=True
+            )
+            assert operation.phase == "stopped"
+            assert operation.monitors[0]["restarted"] is False
+
+        result = await deployment.abort(session, revision)
+        assert result == {
+            "phase": "complete",
+            "aborted": True,
+            "aborted_phase": "stopped",
+            "restarted": [],
+            "not_restarted": ["broken-id"],
+        }
+        stopped = await session.get(
+            MonitoringService, "broken-id", populate_existing=True
+        )
+        assert not stopped.active
+        assert await workloads.get(workload_id) is None
+        assert stopped.desired_state == "stopped"
+        assert stopped.operational_status["detail"] == deployment.RELEASE_ABORTED_DETAIL
+        ended_run = await session.get(
+            PipelineRun, "run-broken-id", populate_existing=True
+        )
+        assert ended_run.status == "stopped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attached", [False, True])
+async def test_abort_keeps_claim_until_pool_confirms_shutdown(
+    interrupted_resume, attached
+):
+    sessions, workloads, workload_id, revision = interrupted_resume
+    async with sessions.begin() as session:
+        service = await session.get(MonitoringService, "broken-id")
+        service.operational_stage = "failed" if attached else "operational"
+        service.operational_status = {"stage": service.operational_stage}
+        service.operational_updated_at = datetime.now(UTC)
+        row = await session.get(RadarWorkload, workload_id)
+        row.state = "running"
+        row.worker_id = "pool-worker"
+        row.lease_expires_at = datetime.now(UTC) + timedelta(minutes=5)
+
+    async with sessions() as session:
+        if attached:
+            orchestration = RadarOrchestrationService(session, workloads=workloads)
+            with pytest.raises(RuntimeError, match="RADAR monitor failed"):
+                await deployment.resume(session, orchestration, revision)
+            assert (
+                await session.get(MonitoringService, "broken-id")
+            ).workload_id == workload_id
+        result = await deployment.abort(session, revision)
+        assert result["not_restarted"] == ["broken-id"]
+        assert result["phase"] == "complete"
+
+    async with sessions.begin() as session:
+        await require_application_writes(session)
+        service = await session.get(MonitoringService, "broken-id")
+        assert service.active and service.stop_requested_at is not None
+        assert service.desired_state == "stopped"
+        assert service.workload_id == workload_id
+        run = await session.get(PipelineRun, "run-broken-id")
+        assert run.ended_at is None
+        row = await session.get(RadarWorkload, workload_id)
+        assert row.desired == "stop"
+        row.state = "shutdown"
+        row.worker_id = None
+        row.lease_expires_at = None
+
+    async with sessions() as session:
+        reconciler = RadarStatusReconciliationService(workloads=workloads)
+        await reconciler._reconcile_with_session(session)
+        assert not (await session.get(MonitoringService, "broken-id")).active
+        assert (await session.get(PipelineRun, "run-broken-id")).status == "stopped"
+        assert await workloads.find("broken-id") is None
+
+
 @pytest.mark.asyncio
 async def test_reconciliation_skips_release_paused_monitors_during_maintenance(
     disposable_database, monkeypatch
@@ -659,10 +821,6 @@ async def test_reconciliation_skips_release_paused_monitors_during_maintenance(
     from off_key_domain.services.orchestration import (
         reconciliation as reconciliation_module,
     )
-    from off_key_domain.services.orchestration.reconciliation import (
-        RadarStatusReconciliationService,
-    )
-    from sqlalchemy.ext.asyncio import async_sessionmaker
 
     with disposable_database.begin() as connection:
         apply_migrations(connection)

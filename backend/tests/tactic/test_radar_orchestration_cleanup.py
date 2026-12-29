@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from off_key_core.db import collection_runtime
+from off_key_core.db.models import Agent
 from off_key_domain.services.orchestration import (
     radar as radar_module,
 )
@@ -98,6 +99,7 @@ def _db_row(**overrides):
     return SimpleNamespace(
         **{
             "stop_requested_at": None,
+            "stop_reason": None,
             "desired_state": "running",
             "lifecycle_version": 1,
             "config_fingerprint": None,
@@ -329,6 +331,111 @@ async def test_get_radar_service_reads_saved_configuration_over_labels(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["starting", "operational", "failed"])
+async def test_an_unattached_launch_shows_its_own_status(monkeypatch, stage):
+    row = _db_row(
+        config_fingerprint="managed",
+        workload_id=None,
+        operational_status={"stage": stage, "detail": "Latest report"},
+        operational_stage=stage,
+        operational_updated_at=None,
+        created_at=None,
+    )
+    session = _session(scalars_result(first=row), row=row)
+    detail = await _orchestrator(monkeypatch, session).get_radar_service(row.id)
+    assert detail["workload_status"] == "no_workload_id"
+    assert detail["operational_status"]["stage"] == stage
+    assert detail["operational_status"]["detail"] == "Latest report"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "workload_state", "expected"),
+    [
+        ("failed", "failed", "Startup failed"),
+        ("starting", "failed", "Startup failed"),
+        ("failed", "running", "RADAR monitor failed"),
+    ],
+)
+async def test_complete_creation_rejects_attached_ended_or_failed_monitor(
+    stage, workload_state, expected
+):
+    from off_key_domain.services.orchestration.radar_lifecycle import (
+        RadarLifecycleController,
+    )
+
+    row = _db_row(
+        config_fingerprint="managed",
+        workload_id="ctr-1",
+        operational_stage=stage,
+    )
+    workload = replace(monitor("ctr-1", state=workload_state), detail="Startup failed")
+    workloads = MemoryWorkloads(workload)
+    session = _session(row=row)
+
+    with pytest.raises(RuntimeError, match=expected):
+        await RadarLifecycleController(session, workloads).complete_creation(row.id)
+
+
+@pytest.mark.asyncio
+async def test_stale_attach_removes_only_its_own_workload_id():
+    from off_key_domain.services.orchestration.radar_lifecycle import (
+        RadarLifecycleController,
+    )
+
+    replacement = Workload(
+        id="ctr-v2",
+        name="radar-svc-1",
+        kind="monitor",
+        runtime="radar:test",
+        labels={"radar_service_id": "svc-1", "radar_lifecycle_version": "2"},
+        state="running",
+    )
+    workloads = MemoryWorkloads(replacement)
+    row = _db_row(
+        id="svc-1",
+        lifecycle_version=2,
+        workload_id="ctr-v2",
+        config_fingerprint="managed",
+    )
+    session = _session(row=row)
+    stale_launch = SimpleNamespace(service_id="svc-1", lifecycle_version=1)
+
+    with pytest.raises(RuntimeError, match="changed while its workload was starting"):
+        await RadarLifecycleController(session, workloads)._attach(
+            stale_launch, "ctr-v1"
+        )
+
+    assert "ctr-v2" in workloads.rows
+    assert workloads.removed == []
+
+
+@pytest.mark.asyncio
+async def test_attach_commits_workload_id_but_raises_when_monitor_already_failed():
+    from off_key_domain.services.orchestration.radar_lifecycle import (
+        RadarLifecycleController,
+    )
+
+    row = _db_row(
+        id="svc-1",
+        lifecycle_version=1,
+        workload_id=None,
+        config_fingerprint="managed",
+        operational_stage="failed",
+        operational_updated_at="2026-12-27T00:00:00Z",
+    )
+    workloads = MemoryWorkloads(monitor("ctr-1", state="running"))
+    session = _session(row=row)
+    launch = SimpleNamespace(service_id="svc-1", lifecycle_version=1)
+
+    with pytest.raises(RuntimeError, match="RADAR monitor failed"):
+        await RadarLifecycleController(session, workloads)._attach(launch, "ctr-1")
+
+    assert row.workload_id == "ctr-1"
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_delete_radar_service_leaves_db_row_when_workload_remove_fails(
     monkeypatch,
 ):
@@ -362,7 +469,16 @@ async def test_create_radar_service_never_launches_before_intent_commit(
 ):
     session = _session(scalars_result(first=None))
     session.add = MagicMock()
-    session.commit.side_effect = RuntimeError("commit failed")
+    caller = Agent(id=7, name="Designer", starts="shadow")
+
+    async def fail_intent_commit():
+        monitor, started = [call.args[0] for call in session.add.call_args_list]
+        assert started.service_id == monitor.id
+        assert started.event == "started" and started.shadow
+        assert started.agent_id == caller.id
+        raise RuntimeError("commit failed")
+
+    session.commit.side_effect = fail_intent_commit
     monkeypatch.setattr(
         radar_module,
         "build_monitor_launch",
@@ -377,9 +493,9 @@ async def test_create_radar_service_never_launches_before_intent_commit(
             form_launch(
                 service_name="radar-duplicate",
                 topics=[selected_collection.accepted_topic],
-                monitoring={"strategy": "static_baseline", "model_type": "pyod_knn"},
+                shadow=True,
             ),
-            deployment_revision="release",
+            caller=caller,
         )
 
     session.rollback.assert_awaited_once()
@@ -475,3 +591,41 @@ async def test_existing_active_service_rejects_config_fingerprint_mismatch(
         )
 
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_complete_creation_skips_workload_for_failed_unattached_service(
+    monkeypatch,
+):
+    from off_key_domain.services.orchestration import radar_lifecycle
+
+    row = _db_row(
+        id="svc-failed",
+        workload_id=None,
+        operational_stage="failed",
+        config_fingerprint="fp-1",
+        collection_fingerprint="col-1",
+        launch_config={},
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=row),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+        execute=AsyncMock(),
+    )
+    workloads = SimpleNamespace(
+        find=AsyncMock(return_value=None),
+        ensure=AsyncMock(side_effect=AssertionError("must not submit doomed workload")),
+    )
+    monkeypatch.setattr(
+        radar_lifecycle,
+        "_saved_launch",
+        lambda _service: SimpleNamespace(service_id="svc-failed", lifecycle_version=1),
+    )
+
+    controller = radar_lifecycle.RadarLifecycleController(session, workloads)
+    with pytest.raises(RuntimeError, match="RADAR monitor failed"):
+        await controller.complete_creation("svc-failed")
+
+    workloads.find.assert_awaited_once_with("svc-failed")
+    workloads.ensure.assert_not_awaited()

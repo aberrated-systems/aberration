@@ -235,3 +235,88 @@ def test_replay_manifest_stays_with_its_graph_and_is_not_reused_for_an_edit():
     assert "replay" not in shown.graph_part
     shown.saw("replay_graph", {"graph": graph}, {"ticks": 2})
     assert "saved_graph_id" not in shown.graph_part
+
+
+def test_replay_graph_run_keeps_graph_and_bindings_from_manifest():
+    shown = Shown()
+    base = {"title": "Base", "nodes": [{"id": "a", "settings": {"limit": 1}}]}
+    cand = {"title": "Cand", "nodes": [{"id": "a", "settings": {"limit": 2}}]}
+    shown.saw(
+        "replay_graph_run",
+        {"run_id": "a", "graph": None},
+        {
+            "run_id": "b",
+            "ticks": 10,
+            "manifest": {"graph": base, "bindings": {"x": ["r-1"]}},
+        },
+    )
+    assert shown.graph_part["graph"] == base
+    assert shown.graph_part["bindings"] == {"x": ["r-1"]}
+    shown.saw(
+        "replay_graph_run",
+        {"run_id": "a", "graph": cand},
+        {
+            "run_id": "c",
+            "ticks": 10,
+            "manifest": {"graph": cand, "bindings": {"x": ["r-1"]}},
+        },
+    )
+    assert shown.graph_part["graph"] == cand
+    assert shown.graph_part["bindings"] == {"x": ["r-1"]}
+    assert shown.graph_part["replay"]["run_id"] == "c"
+
+
+async def test_hosted_assistant_without_member_dojo_permission_hides_card_labels():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from off_key_api_gateway.api.v1.conversations import get_conversation
+    from off_key_core.auth.permissions import Permission
+    from off_key_core.db.models import Agent
+    from off_key_core.schemas.conversations import GraphPart, MessageView
+    from off_key_domain.services.pipelines.conversations import ConversationService
+
+    manifest = {"dataset_id": "ds-1", "labels_digest": "sha256:abc"}
+    view = MessageView(
+        id=1,
+        author="agent",
+        author_name="Assistant",
+        parts=[
+            GraphPart(
+                graph={"title": "Test"},
+                replay={
+                    "label_evaluation": {"recall": 1.0},
+                    "manifest": manifest,
+                },
+            )
+        ],
+        created_at=datetime.now(UTC),
+    )
+    session = SimpleNamespace(scalars=AsyncMock())
+    service = ConversationService(session)
+    await service._filter_graph_scores(Agent(), [view], may_use_dojo=False)
+    replay = view.parts[0].replay
+    assert "label_evaluation" not in replay
+    assert "labels_digest" not in replay["manifest"]
+    assert manifest["labels_digest"] == "sha256:abc"
+    session.scalars.assert_not_awaited()
+
+    member_without_dojo = SimpleNamespace(
+        id="u-1", permissions={Permission.manage_monitors}
+    )
+    request = SimpleNamespace(state=SimpleNamespace(acting_for=member_without_dojo))
+    fake_service = SimpleNamespace(read=AsyncMock(return_value="ok"))
+    await get_conversation(
+        "conv-1",
+        request,
+        after=None,
+        caller=Agent(),
+        service=fake_service,
+    )
+    fake_service.read.assert_awaited_once_with(
+        fake_service.read.await_args.args[0],
+        "conv-1",
+        None,
+        may_use_dojo=False,
+    )

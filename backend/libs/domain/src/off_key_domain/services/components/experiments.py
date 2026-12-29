@@ -33,7 +33,7 @@ def replay_manifest(
         bindings=snapshot.bindings,
         input_digest=snapshot.inputs_digest,
         labels_digest=f"sha256:{digest(labels)}" if labels else None,
-        max_stale_ms=None if inline else snapshot.max_stale_ms,
+        max_stale_ms=snapshot.max_stale_ms,
         fuel=fuel,
         model_revisions=model_revisions,
     )

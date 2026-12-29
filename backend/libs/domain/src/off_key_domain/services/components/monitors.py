@@ -32,7 +32,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...errors import ValidationError
 from ..orchestration.radar import RadarOrchestrationService
-from ..pipelines import history
 
 
 def _graph_input_width(entry: Any) -> tuple[str, int]:
@@ -259,16 +258,7 @@ async def start_component_graph_monitor(
     )
     service = await (
         orchestrator or RadarOrchestrationService(session)
-    ).create_radar_service(start_cfg)
-    if caller is not None:
-        history.record(
-            session,
-            service.id,
-            "started",
-            caller,
-            shadow=request.shadow,
-        )
-        await session.commit()
+    ).create_radar_service(start_cfg, caller=caller)
     return ComponentGraphMonitorStarted(
         monitor_id=service.id,
         display_name=display_name,

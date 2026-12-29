@@ -243,7 +243,9 @@ async def _dataset_inputs(
     ]
     requested = None
     if dataset.start_at is not None and dataset.end_at is not None:
-        requested = ReplayWindow(start=dataset.start_at, end=dataset.end_at)
+        requested = replay_window(
+            _dataset_millis(dataset.start_at), _dataset_millis(dataset.end_at)
+        )
     return GraphInputs(columns, requested, labels=labels)
 
 

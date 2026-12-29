@@ -18,6 +18,7 @@ from off_key_core.schemas.alarm_review import (
 )
 from off_key_core.schemas.devices import FeatureAttribution
 from off_key_core.schemas.pipelines import MonitorDetail
+from off_key_core.utils.timestamps import as_utc
 
 
 def _at(ms: int) -> datetime:
@@ -40,7 +41,9 @@ class AlarmReviewer:
         self.episodes = self.gap_count = 0
         self.evaluated_ms = self.gap_ms = 0
         self.first: int | None = None
+        self.first_at: datetime | None = None
         self.previous: int | None = None
+        self.last_at: datetime | None = None
         self.previous_sequence: int | None = None
         self.previous_exclusion: Exclusion | None = None
         self.exclusions: Counter[Exclusion] = Counter()
@@ -94,6 +97,7 @@ class AlarmReviewer:
         score: float | None = None,
         threshold: float | None = None,
         attributions: list[dict[str, Any]] | None = None,
+        at: datetime | None = None,
     ) -> bool:
         """Return eligibility for label scoring under this same review policy."""
         exclusion: Exclusion | None = None
@@ -104,6 +108,10 @@ class AlarmReviewer:
         elif not scorable:
             exclusion = "unavailable"
         self._interval(time, sequence, exclusion)
+        observed_at = as_utc(at) if at is not None else _at(time)
+        if self.first_at is None:
+            self.first_at = observed_at
+        self.last_at = observed_at
         self.ticks += 1
         self.previous = time
         self.previous_sequence = sequence
@@ -157,8 +165,8 @@ class AlarmReviewer:
         seconds = self.evaluated_ms / 1000
         return AlarmReview(
             policy=self.policy,
-            start=_at(self.first) if self.first is not None else None,
-            end=_at(self.previous) if self.previous is not None else None,
+            start=self.first_at,
+            end=self.last_at,
             ticks=self.ticks,
             evaluated_ticks=self.ticks - self.exclusions.total(),
             warmup_ticks=self.exclusions["warmup"],
@@ -210,6 +218,7 @@ def add_evidence(review: AlarmReviewer, row: Mapping[str, Any]) -> None:
         score=row["anomaly_score"],
         threshold=row["threshold"],
         attributions=_attributions(row) if fired else None,
+        at=row["timestamp"],
     )
 
 

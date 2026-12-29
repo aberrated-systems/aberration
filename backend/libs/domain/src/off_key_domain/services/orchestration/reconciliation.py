@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .monitor_intent import (
     complete_stop,
-    next_lifecycle_version,
+    mark_stopping,
     purge_service_rows,
     request_stops,
 )
@@ -359,9 +359,7 @@ class RadarStatusReconciliationService:
                 service.id,
                 observation,
             )
-        service.desired_state = "stopped"
-        service.stop_requested_at = now
-        service.lifecycle_version = next_lifecycle_version(service)
+        mark_stopping(service, now)
 
     async def _apply_stopped(
         self, session: AsyncSession, service: MonitoringService

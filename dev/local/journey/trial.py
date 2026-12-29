@@ -123,7 +123,7 @@ def tools(role):
     return READ | EXTRA[role]
 
 
-def command(role, *, offline=False, login=False):
+def command(role, *, offline=False, login=False, interactive=False):
     base = [
         "docker",
         "run",
@@ -148,7 +148,7 @@ def command(role, *, offline=False, login=False):
         base += [
             "--network",
             PROJECT + "_signin",
-            "-it" if login else "-i",
+            "-it" if interactive else "-i",
             "--mount",
             f"type=volume,source={volume},target=/home/participant/.codex",
         ]
@@ -200,47 +200,65 @@ def offline_request(role, *, code_mode):
         stdout=subprocess.PIPE,
         text=True,
     ) as server:
-        if server.stdout.readline().strip() != "ready":
-            raise RuntimeError("The offline inspection server failed to start.")
-        cmd = command(role, offline=True) + [
-            "-c",
-            'model_provider="inspection"',
-            "-c",
-            f'model_providers.inspection={{ name="Inspection", base_url="http://{name}:8099/v1", wire_api="responses", request_max_retries=0, stream_max_retries=0 }}',
-        ]
-        if code_mode:
-            cmd += [
+        try:
+            if server.stdout.readline().strip() != "ready":
+                raise RuntimeError("The offline inspection server failed to start.")
+            cmd = command(role, offline=True) + [
                 "-c",
-                "features.code_mode=true",
+                'model_provider="inspection"',
                 "-c",
-                "features.code_mode_only=true",
-                "-c",
-                f'mcp_servers.aberration.url="http://{name}:8099/mcp"',
+                f'model_providers.inspection={{ name="Inspection", base_url="http://{name}:8099/v1", wire_api="responses", request_max_retries=0, stream_max_retries=0 }}',
             ]
-            environment = run.deployment_environment() | {
-                "ABERRATION_KEY": "offline-test"
-            }
-        else:
-            environment = env(role)
-        result = subprocess.run(
-            cmd
-            + ["exec", "--ephemeral", "--skip-git-repo-check", "Offline tool check"],
-            check=False,
-            capture_output=True,
-            env=environment,
-            text=True,
-            timeout=35,
-        )
-        if code_mode:
-            if result.returncode or result.stdout.strip() != "Verified":
-                raise RuntimeError(
-                    "Offline Code Mode calls failed. Rebuild the Sol image with the pinned Code Mode host."
-                )
-        elif "End of local tool inspection" not in result.stderr:
-            raise RuntimeError(
-                "The offline inspection endpoint did not confirm the request."
+            if code_mode:
+                cmd += [
+                    "-c",
+                    "features.code_mode=true",
+                    "-c",
+                    "features.code_mode_only=true",
+                    "-c",
+                    f'mcp_servers.aberration.url="http://{name}:8099/mcp"',
+                ]
+                environment = run.deployment_environment() | {
+                    "ABERRATION_KEY": "offline-test"
+                }
+            else:
+                environment = env(role)
+            result = subprocess.run(
+                cmd
+                + [
+                    "exec",
+                    "--ephemeral",
+                    "--skip-git-repo-check",
+                    "Offline tool check",
+                ],
+                check=False,
+                capture_output=True,
+                env=environment,
+                text=True,
+                timeout=35,
             )
-        return json.loads(server.stdout.readline())
+            if code_mode:
+                if result.returncode or result.stdout.strip() != "Verified":
+                    raise RuntimeError(
+                        "Offline Code Mode calls failed. Rebuild the Sol image with the pinned Code Mode host."
+                    )
+            elif "End of local tool inspection" not in result.stderr:
+                raise RuntimeError(
+                    "The offline inspection endpoint did not confirm the request."
+                )
+            line = server.stdout.readline()
+            if not line.strip():
+                raise RuntimeError(
+                    "The offline inspection probe closed without a report."
+                )
+            return json.loads(line)
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
 
 
 def inspect(role):
@@ -302,7 +320,10 @@ def login(role):
     marker = PATH / (role + ".login")
     if not marker.exists():
         run.private_write(marker, PROJECT + "-" + role + "-" + uuid4().hex)
-    subprocess.run(command(role, login=True) + ["login", "--device-auth"], check=True)
+    subprocess.run(
+        command(role, login=True, interactive=True) + ["login", "--device-auth"],
+        check=True,
+    )
 
 
 def session(role, prompt, resume=False):
@@ -424,12 +445,28 @@ def main():
             raise ValueError("Include REVIEW_ID in REVIEWER.md.")
         session("reviewer", prompt.replace("REVIEW_ID", rid))
     elif args.step == "close":
-        with account() as client:
-            revoke(client, PATH)
-        for role in EXTRA:
-            marker = PATH / (role + ".login")
-            if marker.exists():
-                subprocess.run(command(role, login=True) + ["logout"], check=True)
+        logout_errors = []
+        try:
+            with account() as client:
+                revoke(client, PATH)
+        finally:
+            for role in EXTRA:
+                marker = PATH / (role + ".login")
+                if marker.exists():
+                    try:
+                        subprocess.run(
+                            command(role, login=True) + ["logout"], check=True
+                        )
+                    except (OSError, subprocess.CalledProcessError) as exc:
+                        logout_errors.append(exc)
+            subprocess.run(
+                ["docker", "network", "rm", PROJECT + "_signin"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        if logout_errors:
+            raise logout_errors[0]
 
 
 if __name__ == "__main__":

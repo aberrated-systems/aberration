@@ -111,6 +111,30 @@ def graph_failure(
     return None
 
 
+def valid_graph_lines(
+    lines: Sequence[dict[str, Any]], times: Sequence[int]
+) -> list[dict[str, Any]]:
+    """Keep host lines up to the first unexpected tick so summaries stay monotonic."""
+    kept: list[dict[str, Any]] = []
+    count = 0
+    for line in lines:
+        if isinstance(line.get("failure"), Mapping):
+            kept.append(line)
+            break
+        if not isinstance(line.get("ports"), Mapping):
+            kept.append(line)
+            continue
+        if (
+            type(line.get("time")) is not int
+            or count >= len(times)
+            or line["time"] != times[count]
+        ):
+            break
+        kept.append(line)
+        count += 1
+    return kept
+
+
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
