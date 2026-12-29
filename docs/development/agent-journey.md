@@ -54,7 +54,7 @@ scored seconds. A short window with no completed incident needs more data.
 A pass on these gates cannot establish a daily alarm rate. The reviewer
 can still ask for more evidence. To check the fixture and launcher with
 synthetic data, run
-`uv run --project backend --frozen python -m pytest -q dev/local/journey`.
+`uv run --project backend --all-packages --frozen python -m pytest -q dev/local/journey backend/tests/contracts/test_agent_trial.py`.
 These tests need no Docker installation, sign-in or running services.
 
 Read summary.md and report.json in the printed directory. Never share the

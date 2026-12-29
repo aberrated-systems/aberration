@@ -96,6 +96,8 @@ def instructions(role):
 
 
 def return_window():
+    if not (PATH / "evaluation.json").is_file():
+        raise ValueError("Complete the shadow evaluation before resuming the designer.")
     proposal = json.loads((PATH / "proposal.json").read_text())
     window = json.loads((PATH / "window.json").read_text())
     start, end = (datetime.fromisoformat(window[key]) for key in ("start", "end"))
@@ -105,7 +107,7 @@ def return_window():
     records = {
         "selected_run_id": str(selected),
         "baseline_run_id": str(baseline),
-        "monitor_id": str(UUID((PATH / "monitor").read_text())),
+        "monitor_id": str(UUID((PATH / "monitor").read_text().strip())),
         "start": start.isoformat(),
         "end": end.isoformat(),
     }
@@ -415,12 +417,12 @@ def main():
         rid = str(UUID(input("Review ID: ").strip()))
         with account() as client:
             review = client.get_monitor_review(rid)
-            if review["shadow"]["monitor_id"] != (PATH / "monitor").read_text():
+            if review["shadow"]["monitor_id"] != (PATH / "monitor").read_text().strip():
                 raise ValueError("Wrong shadow monitor")
-        session(
-            "reviewer",
-            instructions("reviewer").replace("REVIEW_ID", rid),
-        )
+        prompt = instructions("reviewer")
+        if "REVIEW_ID" not in prompt:
+            raise ValueError("Include REVIEW_ID in REVIEWER.md.")
+        session("reviewer", prompt.replace("REVIEW_ID", rid))
     elif args.step == "close":
         with account() as client:
             revoke(client, PATH)

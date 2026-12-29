@@ -46,7 +46,7 @@ def discovery(body):
         "tools": [t.get("name", t["type"]) for t in body["tools"]],
         "mcp": [sub["name"] for sub in mcp],
         "fields": {
-            sub["name"]: sorted(sub.get("parameters", {}).get("properties", {}))
+            sub["name"]: sorted((sub.get("parameters") or {}).get("properties") or {})
             for sub in mcp
         },
     }

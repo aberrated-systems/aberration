@@ -19,6 +19,7 @@ def launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "TRIAL", True)
     from dev.local.journey import trial
 
+    monkeypatch.setattr(trial, "PROJECT", "test-trial")
     monkeypatch.setattr(trial, "PATH", tmp_path)
     monkeypatch.setattr(trial, "DIRECTIONS", tmp_path)
     monkeypatch.setattr(trial, "check_stack", Mock())
@@ -32,8 +33,9 @@ def test_return_window_reopens_exact_runs_without_operator_data(launcher, monkey
     bounds = {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:01:00+00:00"}
     path = launcher.PATH
     (path / "proposal.json").write_text(json.dumps(proposal))
-    (path / "monitor").write_text(monitor)
+    (path / "monitor").write_text(monitor + "\n")
     (path / "window.json").write_text(json.dumps(bounds | {"extra": "private"}))
+    (path / "evaluation.json").write_text(json.dumps({"passed": True}))
     monkeypatch.setattr(sys, "argv", ["trial", "return-window"])
     launcher.main()
     role, prompt = launcher.session.call_args.args
@@ -49,7 +51,7 @@ def test_return_window_reopens_exact_runs_without_operator_data(launcher, monkey
     assert "private" not in prompt
 
 
-@pytest.mark.parametrize("bad_field", ["baseline", "end", "monitor"])
+@pytest.mark.parametrize("bad_field", ["baseline", "end", "monitor", "evaluation"])
 def test_corrupt_handoff_never_starts_designer(launcher, monkeypatch, bad_field):
     path = launcher.PATH
     selected = str(uuid4())
@@ -63,6 +65,8 @@ def test_corrupt_handoff_never_starts_designer(launcher, monkeypatch, bad_field)
     (path / "proposal.json").write_text(json.dumps(proposal))
     (path / "window.json").write_text(json.dumps(window))
     (path / "monitor").write_text("private" if bad_field == "monitor" else str(uuid4()))
+    if bad_field != "evaluation":
+        (path / "evaluation.json").write_text(json.dumps({"passed": True}))
     monkeypatch.setattr(sys, "argv", ["trial", "return-window"])
     with pytest.raises(ValueError):
         launcher.main()
@@ -71,7 +75,7 @@ def test_corrupt_handoff_never_starts_designer(launcher, monkeypatch, bad_field)
 
 def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeypatch):
     monitor, rid = str(uuid4()), str(uuid4())
-    (launcher.PATH / "monitor").write_text(monitor)
+    (launcher.PATH / "monitor").write_text(monitor + "\n")
     (launcher.DIRECTIONS / "REVIEWER.md").write_text("Inspect REVIEW_ID.")
     client = Mock()
     client.get_monitor_review.return_value = {"shadow": {"monitor_id": monitor}}
@@ -84,6 +88,12 @@ def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeyp
     assert monitor not in prompt and "validate_graph" not in prompt
     assert "1000" in prompt and "expected_revision" in prompt
     assert "summary=true" in prompt
+
+    (launcher.DIRECTIONS / "REVIEWER.md").write_text("Inspect the review.")
+    launcher.session.reset_mock()
+    with pytest.raises(ValueError, match="REVIEW_ID"):
+        launcher.main()
+    launcher.session.assert_not_called()
 
 
 def test_designer_has_operational_guidance(launcher, monkeypatch):
@@ -154,13 +164,21 @@ def test_discovery_only_records_agent_visible_fields():
                         "name": "validate_graph",
                         "description": "omitted",
                         "parameters": {"properties": {"graph": {}, "bindings": {}}},
-                    }
+                    },
+                    {
+                        "name": "get_access",
+                        "description": "omitted",
+                        "parameters": None,
+                    },
                 ],
             }
         ],
     }
     result = code_mode_probe.discovery(body)
-    assert result["fields"] == {"validate_graph": ["bindings", "graph"]}
+    assert result["fields"] == {
+        "validate_graph": ["bindings", "graph"],
+        "get_access": [],
+    }
     assert "omitted" not in json.dumps(result)
 
 
