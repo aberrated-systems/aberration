@@ -19,7 +19,8 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / "dev" / "local"
-ENV_FILE = LOCAL / ".env"
+TRIAL = os.environ.get("LOCAL_MODEL_TRIAL") == "1"
+ENV_FILE = LOCAL / (".env.trial" if TRIAL else ".env")
 
 
 def _load_broker_fixture():
@@ -55,9 +56,13 @@ PORTS = {
 }
 
 
+if TRIAL:
+    PORTS = {name: port + 10 for name, port in PORTS.items()}
+
+
 def default_project(root: Path) -> str:
     suffix = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:10]
-    return f"offkey-local-{suffix}"
+    return f"offkey-local-{suffix}" + ("-trial" if TRIAL else "")
 
 
 def read_environment(path: Path) -> dict[str, str]:
@@ -110,6 +115,7 @@ def initialize(args: argparse.Namespace) -> None:
         TACTIC_RADAR_WORKLOAD_LIFECYCLE="persistent",
     )
     for key in (
+        "RADAR_CHECKPOINT_SECRET",
         "JWT_SECRET",
         "POSTGRES_PASSWORD",
         "CORE_DATABASE_PASSWORD",
@@ -125,6 +131,11 @@ def initialize(args: argparse.Namespace) -> None:
     ):
         values[key] = f"{project}-{service}:dev"
 
+    if TRIAL or getattr(args, "journey", False):
+        values["LOCAL_JOURNEY_ENABLED"] = "true"
+        values["JOURNEY_REVISION"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
     private_write(
         ENV_FILE,
         "# Private local deployment configuration; do not commit.\n"
@@ -163,6 +174,8 @@ def compose_command(*, all_profiles: bool = False) -> list[str]:
                 "Generate the private catalogue fixture before enabling it."
             )
         command.extend(["-f", str(fixture)])
+    if values.get("LOCAL_JOURNEY_ENABLED") == "true":
+        command.extend(["-f", str(LOCAL / "compose.journey.yml")])
     if all_profiles:
         command.extend(["--profile", "*"])
     return command
@@ -291,6 +304,8 @@ def start_stack(
         profile = ["--profile", "broker-fixture"] if broker_fixture else []
         if forecast:
             profile += ["--profile", "forecast"]
+        if read_environment(ENV_FILE).get("LOCAL_JOURNEY_ENABLED") == "true":
+            execute([*command, "build", "participant"], scoped)
         execute([*command, *profile, "up", "--build", "--detach", "--wait"], scoped)
     if broker_fixture:
         print("Import dev/local/broker-system.json, then choose Connect.")
@@ -352,6 +367,9 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="Create private local configuration once")
     init.add_argument("--project")
+    init.add_argument(
+        "--journey", action="store_true", help="Enable the offline component worker"
+    )
     init.add_argument(
         "--frontend-port", type=port, default=PORTS["LOCAL_FRONTEND_PORT"]
     )

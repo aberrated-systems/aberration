@@ -1,0 +1,45 @@
+services:
+  participant:
+    profiles: [script]
+    build:
+      context: ./dev/local/journey
+      dockerfile: Participant.Dockerfile
+      additional_contexts:
+        sdk: ./backend/libs/sdk/src
+    networks: [participants]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+  core:
+    networks: [participants, app-network]
+    group_add: ["14001"]
+    volumes: ["worker_socket:/run/worker:ro"]
+    environment:
+      COMPONENT_SANDBOX_SOCKET: /run/worker/worker.sock
+      OFF_KEY_REVISION: "${JOURNEY_REVISION:?Set the local revision}"
+    depends_on:
+      component-worker:
+        condition: service_healthy
+  component-worker:
+    build:
+      context: ./dev
+      dockerfile: local/journey/Dockerfile
+      additional_contexts:
+        api: service:core
+        radar: service:mqtt-radar
+        components: ./components
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp=unconfined", "systempaths=unconfined"]
+    volumes: ["worker_socket:/run/worker"]
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/worker/worker.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 45
+volumes:
+  worker_socket:
+networks:
+  participants:
+    internal: true

@@ -36,9 +36,11 @@ independent of model output. Each step below can ship independently.
 
 ### Start here
 
-**Next, [test the whole journey](#test-the-whole-journey).** Use the cooling
-circuit to check that two clients and an operator can reach a decision from
-recorded readings and a running shadow monitor through public interfaces alone.
+Run `make test-agent-journey` in a dedicated local installation initialized with
+`make local-init LOCAL_ARGS=--journey`. See [the local journey](agent-journey.md) for
+setup and the separate model trial. The [cooling circuit](#test-the-whole-journey)
+checks the handoff from recorded readings to a shadow monitor and a member
+decision through public interfaces.
 
 Step 5 is complete. A [monitor review](../reference/backend-api.md#monitor-reviews)
 links the objective, constraints, protocol, baseline, selected run, cited cases,
