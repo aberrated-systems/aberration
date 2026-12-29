@@ -16,6 +16,7 @@ from off_key_core.db.models import (
     HostedAgent,
     MonitorEventRecord,
     MonitoringPipeline,
+    MonitorReview,
     PipelineRevision,
 )
 
@@ -34,6 +35,7 @@ DOJO_TABLES = (
     GraphRunSnapshot,
     GraphRun,
     GraphRunChunk,
+    MonitorReview,
     MonitoringPipeline,
     PipelineRevision,
     MonitorEventRecord,

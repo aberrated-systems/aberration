@@ -620,7 +620,7 @@ class ComponentLibrary:
             include_recording=request.include_recording,
         )
 
-    async def _graph_run(
+    async def require_graph_run(
         self, access: graph_runs.GraphRunAccess, run_id: str
     ) -> tuple[GraphRun, GraphRunSnapshot]:
         row = (
@@ -658,19 +658,19 @@ class ComponentLibrary:
     async def graph_run(
         self, access: graph_runs.GraphRunAccess, run_id: str
     ) -> GraphRunView:
-        run, snapshot = await self._graph_run(access, run_id)
+        run, snapshot = await self.require_graph_run(access, run_id)
         return await graph_runs.run_view(self.session, access.caller, run, snapshot)
 
     async def graph_recording(
         self, access: graph_runs.GraphRunAccess, run_id: str, query: GraphRecordingQuery
     ) -> GraphRecordingPage:
-        run, _ = await self._graph_run(access, run_id)
+        run, _ = await self.require_graph_run(access, run_id)
         return await graph_runs.read_recording(self.session, run, query)
 
     async def replay_graph_run(
         self, access: graph_runs.GraphRunAccess, run_id: str, request: GraphRunReplay
     ) -> GraphReplayView:
-        run, snapshot = await self._graph_run(access, run_id)
+        run, snapshot = await self.require_graph_run(access, run_id)
         graph = run.graph if request.graph is None else request.graph
         if _graph_inputs(graph) != _graph_inputs(run.graph):
             raise ValidationError(

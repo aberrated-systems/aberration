@@ -1566,6 +1566,13 @@ class MonitorAlarmReview(TypedDict):
     complete: bool
 
 
+class MonitorDecision(TypedDict):
+    expected_revision: int
+    version_digest: str
+    outcome: Literal["approve", "decline"]
+    note: str
+
+
 class MonitorDetail(TypedDict):
     """One monitor with the configuration it was started with."""
 
@@ -1625,6 +1632,12 @@ class MonitorRationale(TypedDict):
     limits: str
 
 
+class MonitorRecommendation(TypedDict):
+    action: Literal["request_data", "propose_revision", "request_approval"]
+    note: str
+    expected_revision: int
+
+
 class MonitorRecord(TypedDict):
     """One step in a monitor's history: who started or stopped it, and why."""
 
@@ -1639,6 +1652,44 @@ class MonitorRecord(TypedDict):
     test_run_id: NotRequired[str | None]
     shadow: bool
     at: str
+
+
+class MonitorReviewCreate(TypedDict):
+    objective: str
+    constraints: list[str]
+    protocol: str
+    selected_run_id: str
+    baseline_run_id: str
+    shadow_monitor_id: str
+    shadow_start: str
+    shadow_end: str
+    cases: list[ReviewCase]
+    recommendation: Recommendation
+
+
+class MonitorReviewView(TypedDict):
+    objective: str
+    constraints: list[str]
+    protocol: str
+    # Digest of graph, ordered readings, hold policy and fuel.
+    version_digest: str
+    dataset_id: str | None
+    inputs_digest: str
+    bindings: dict[str, list[str]]
+    max_stale_ms: int | None
+    fuel: int
+    selected: ReviewedRun
+    baseline: ReviewedRun
+    shadow_start: str
+    shadow_end: str
+    shadow: MonitorAlarmReview
+    cases: list[RecordedCase]
+    id: str
+    revision: int
+    # Permissions needed to decide another caller's request.
+    decision_member_permissions: list[Permission]
+    recommendations: list[RecordedRecommendation]
+    decision: RecordedDecision | None
 
 
 class MonitorStop(TypedDict):
@@ -1917,11 +1968,42 @@ class RecentValues(TypedDict):
     levels: list[float] | None
 
 
+class Recommendation(TypedDict):
+    action: Literal["request_data", "propose_revision", "request_approval"]
+    note: str
+
+
+class RecordedCase(TypedDict):
+    source: Literal["selected", "baseline", "shadow"]
+    stance: Literal["for", "against"]
+    time_ms: int
+    ports: NotRequired[list[str] | None]
+    finding: str
+    values: dict[str, Any] | None
+    observation: ShadowObservation | None
+
+
+class RecordedDecision(TypedDict):
+    expected_revision: int
+    version_digest: str
+    outcome: Literal["approve", "decline"]
+    note: str
+    author: ReviewAuthor
+    created_at: str
+
+
 class RecordedReading(TypedDict):
     """How one reading is recorded: broker, policy and the rule behind it."""
 
     broker_id: NotRequired[str | None]
     policy_origin: NotRequired[PolicyOrigin | None]
+
+
+class RecordedRecommendation(TypedDict):
+    action: Literal["request_data", "propose_revision", "request_approval"]
+    note: str
+    author: ReviewAuthor
+    created_at: str
 
 
 class RecordingPreview(TypedDict):
@@ -2051,6 +2133,20 @@ class RetentionPolicyStatus(TypedDict):
     scheduled: bool
 
 
+class ReviewAuthor(TypedDict):
+    kind: Literal["agent", "member"]
+    id: int
+    name: str
+
+
+class ReviewCase(TypedDict):
+    source: Literal["selected", "baseline", "shadow"]
+    stance: Literal["for", "against"]
+    time_ms: int
+    ports: NotRequired[list[str] | None]
+    finding: str
+
+
 class ReviewDecision(TypedDict):
     decision: Literal["approve", "decline"]
     note: NotRequired[str | None]
@@ -2061,6 +2157,17 @@ class ReviewRequest(TypedDict):
     target: Literal["shadow", "live"]
     # Why it is ready, for the reviewer.
     note: NotRequired[str | None]
+
+
+class ReviewedRun(TypedDict):
+    run_id: str
+    graph_digest: str
+    runtime_revision: str
+    passed: bool
+    truncated: bool
+    evaluated_seconds: float
+    episodes: int
+    episodes_per_day: float | None
 
 
 class RoleCreate(TypedDict):
@@ -2233,6 +2340,16 @@ class SeriesShape(TypedDict):
     low: list[float | None]
     # Highest value of each stretch.
     high: list[float | None]
+
+
+class ShadowObservation(TypedDict):
+    timestamp: str
+    sequence_number: int
+    scorable: bool | None
+    alarm: bool
+    muted: bool
+    anomaly_score: float | None
+    threshold: float
 
 
 class SourceCredentialMetadata(TypedDict):
@@ -2957,6 +3074,50 @@ class Operations:
         """
         return self._call(
             "POST", f"/v1/components/graph-runs/{_segment(run_id)}/replay", body=body
+        )
+
+    def create_monitor_review(self, body: MonitorReviewCreate) -> MonitorReviewView:
+        """Freeze a replay comparison, matching shadow report and cited observations.
+
+        `POST /v1/components/monitor-reviews` · agent keys: any
+        """
+        return self._call("POST", "/v1/components/monitor-reviews", body=body)
+
+    def get_monitor_review(self, review_id: str) -> MonitorReviewView:
+        """Reopen the original evidence, recommendations and any member decision.
+
+        `GET /v1/components/monitor-reviews/{review_id}` · agent keys: any
+        """
+        return self._call(
+            "GET", f"/v1/components/monitor-reviews/{_segment(review_id)}"
+        )
+
+    def recommend_monitor_action(
+        self, review_id: str, body: MonitorRecommendation
+    ) -> MonitorReviewView:
+        """Request data, propose a revision or seek approval of the tested version.
+
+        `POST /v1/components/monitor-reviews/{review_id}/recommendations` · agent
+        keys: any
+        """
+        return self._call(
+            "POST",
+            f"/v1/components/monitor-reviews/{_segment(review_id)}/recommendations",
+            body=body,
+        )
+
+    def decide_monitor_review(
+        self, review_id: str, body: MonitorDecision
+    ) -> MonitorReviewView:
+        """Record a member decision and close the review. This starts no monitor.
+
+        `POST /v1/components/monitor-reviews/{review_id}/decision` · members only,
+        not agent keys
+        """
+        return self._call(
+            "POST",
+            f"/v1/components/monitor-reviews/{_segment(review_id)}/decision",
+            body=body,
         )
 
     def list_saved_graphs(self) -> list[SavedGraphSummary]:

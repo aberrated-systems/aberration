@@ -42,6 +42,12 @@ from off_key_core.schemas.components import (
     SavedGraphUpdate,
     SavedGraphView,
 )
+from off_key_core.schemas.monitor_reviews import (
+    MonitorDecision,
+    MonitorRecommendation,
+    MonitorReviewCreate,
+    MonitorReviewView,
+)
 from off_key_core.utils.forecast_client import (
     ForecastClientSettings,
     ForecastServiceError,
@@ -50,8 +56,16 @@ from off_key_core.utils.forecast_client import (
 from off_key_domain.services.components.graph_runs import GraphRunAccess
 from off_key_domain.services.components.graphs import SavedGraphLibrary
 from off_key_domain.services.components.library import ComponentLibrary
+from off_key_domain.services.components.monitor_reviews import MonitorReviews
+from off_key_domain.services.data import CatalogueDataService
+from off_key_domain.services.orchestration.radar import RadarOrchestrationService
 
-from ...providers import get_component_library, get_saved_graph_library
+from ...providers import (
+    get_catalogue_data_service,
+    get_component_library,
+    get_radar_orchestration_service,
+    get_saved_graph_library,
+)
 from ..access import acting_for, current_member, require_permission
 from ..errors import DomainErrorRoute
 
@@ -238,6 +252,73 @@ async def replay_graph_run(
 ):
     """Run the original or a comparison graph on the same frozen inputs."""
     return await library.replay_graph_run(access, run_id, request)
+
+
+def _reviews(
+    library: ComponentLibrary = Depends(get_component_library),
+) -> MonitorReviews:
+    return MonitorReviews(library)
+
+
+@router.post(
+    "/monitor-reviews",
+    response_model=MonitorReviewView,
+    status_code=201,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def create_monitor_review(
+    request: MonitorReviewCreate,
+    access: GraphRunAccess = Depends(_graph_access),
+    reviews: MonitorReviews = Depends(_reviews),
+    monitors: RadarOrchestrationService = Depends(get_radar_orchestration_service),
+    data: CatalogueDataService = Depends(get_catalogue_data_service),
+):
+    """Freeze a replay comparison, matching shadow report and cited observations."""
+    return await reviews.create(access, request, monitors, data)
+
+
+@router.get(
+    "/monitor-reviews/{review_id}",
+    response_model=MonitorReviewView,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def get_monitor_review(
+    review_id: str,
+    access: GraphRunAccess = Depends(_graph_access),
+    reviews: MonitorReviews = Depends(_reviews),
+):
+    """Reopen the original evidence, recommendations and any member decision."""
+    return await reviews.get(access, review_id)
+
+
+@router.post(
+    "/monitor-reviews/{review_id}/recommendations",
+    response_model=MonitorReviewView,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def recommend_monitor_action(
+    review_id: str,
+    request: MonitorRecommendation,
+    access: GraphRunAccess = Depends(_graph_access),
+    reviews: MonitorReviews = Depends(_reviews),
+):
+    """Request data, propose a revision or seek approval of the tested version."""
+    return await reviews.update(access, review_id, request)
+
+
+@router.post(
+    "/monitor-reviews/{review_id}/decision",
+    response_model=MonitorReviewView,
+    dependencies=[Depends(current_member)],
+)
+async def decide_monitor_review(
+    review_id: str,
+    request: MonitorDecision,
+    access: GraphRunAccess = Depends(_graph_access),
+    reviews: MonitorReviews = Depends(_reviews),
+):
+    """Record a member decision and close the review. This starts no monitor."""
+    return await reviews.update(access, review_id, request)
 
 
 @router.get(

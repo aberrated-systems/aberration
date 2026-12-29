@@ -151,6 +151,7 @@ def test_allowlist_tracks_real_routes_and_excludes_sensitive_reads():
         "/v1/components/host-models",
         "/v1/components/graph-runs/{run_id}",
         "/v1/components/graph-runs/{run_id}/recording",
+        "/v1/components/monitor-reviews/{review_id}",
         "/v1/components/{component_id}",
         "/v1/components/{component_id}/replays/{replay_id}",
         "/v1/component-policy",

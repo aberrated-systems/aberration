@@ -115,7 +115,8 @@ async def test_resident_bytes_counts_descendants_and_discard_kills_process_group
     finally:
         import contextlib
 
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, 9)
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        if proc.returncode is None or not proc.stdout.at_eof():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, 9)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)

@@ -167,6 +167,23 @@ class GraphRunChunk(Base):
     data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
+class MonitorReview(Base):
+    """Fixed evidence and a serialized, append-only record of the review."""
+
+    __tablename__ = "monitor_reviews"
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    selected_run_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("graph_runs.id", ondelete="CASCADE"), index=True
+    )
+    baseline_run_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("graph_runs.id", ondelete="CASCADE"), index=True
+    )
+    shadow_monitor_id: Mapped[str] = mapped_column(Text, index=True)
+    evidence: Mapped[Any] = mapped_column(document())
+    recommendations: Mapped[Any] = mapped_column(document())
+    decision: Mapped[Any | None] = mapped_column(document())
+
+
 class ComponentPromotion(Base):
     """A move of a version to a later stage: asked for, and how it was decided."""
 

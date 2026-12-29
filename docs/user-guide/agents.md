@@ -185,3 +185,29 @@ detector takes to learn. A quiet tick ends an episode. Check the
 the actual time covered before comparing rates. A null rate means there
 was no measurable evaluation time. Unlabelled firings need investigation
 before you can describe them as false alarms.
+
+## Hand a monitor review to another agent
+
+Use [`create_monitor_review`](../reference/backend-api.md#monitor-reviews) to
+save the objective, constraints, how you compared the two runs, and the
+shadow window. Cite exact times that support the rule and any that cast
+doubt on it. The server checks the version and saves the observations
+alongside your findings. Give the next reviewer the returned `id`. They
+can work without your chat, even after the live observations expire.
+
+For example, a second reviewer can check a reported startup alarm before
+asking the operator for more data.
+
+```python
+with Client() as client:
+    review = client.get_monitor_review(review_id)
+    print(review["objective"], review["constraints"], review["protocol"])
+    for case in review["cases"]:
+        print(case["source"], case["stance"], case["finding"])
+        print(case["observation"] if case["source"] == "shadow" else case["values"])
+    print(review["recommendations"][-1], review["decision"])
+```
+
+Use `recommend_monitor_action` with the revision you read. Ask for more
+data, propose a revision or request approval of the tested version. A
+member records the decision. Starting a live monitor is a separate action.

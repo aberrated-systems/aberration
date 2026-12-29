@@ -23,6 +23,10 @@ from off_key_core.schemas.agents import AgentProfile
 from off_key_core.schemas.alarm_review import AlarmPolicy, MonitorAlarmQuery
 from off_key_core.schemas.components import GraphRecordingQuery, GraphRunReplay
 from off_key_core.schemas.conversations import Reference
+from off_key_core.schemas.monitor_reviews import (
+    MonitorRecommendation,
+    MonitorReviewCreate,
+)
 from off_key_core.utils.timestamps import parse_utc_timestamp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -76,6 +80,10 @@ for get_graph_run and get_graph_run_recording. Compare alternatives on the \
 same inputs with replay_graph_run. Use alarms.episodes_per_day and \
 evaluated_seconds with the same max_gap_ms and warmup_ticks on both paths. \
 Unlabelled time cannot establish false alarms.
+   - Use create_monitor_review with two runs on the same frozen inputs and \
+a matching shadow monitor. Cite supporting and contradictory observations. \
+Share the ID for get_monitor_review. Use recommend_monitor_action with the \
+current revision. Only a member can decide.
 5. Promoting and starting a monitor:
    - request_component_review hands a `tested` component to the promotion \
 policy for `shadow` or `live` monitors.
@@ -576,6 +584,38 @@ async def replay_graph_run(api: Api, args: RepeatGraphArgs):
     body.pop("run_id")
     return await api.post(
         f"/v1/components/graph-runs/{_segment(args.run_id)}/replay", body
+    )
+
+
+class MonitorReviewRef(Args):
+    review_id: str
+
+
+class RecommendMonitorActionArgs(MonitorRecommendation):
+    review_id: str
+
+
+@tool(MonitorReviewCreate, changes=True)
+async def create_monitor_review(api: Api, args: MonitorReviewCreate):
+    """Save a comparison and shadow evidence. Cite Unix milliseconds and, for
+    replay cases, recorded port names."""
+    return await api.post("/v1/components/monitor-reviews", _sent(args))
+
+
+@tool(MonitorReviewRef)
+async def get_monitor_review(api: Api, args: MonitorReviewRef):
+    """Reopen a review by ID, including original observations and decision."""
+    return await api.get(f"/v1/components/monitor-reviews/{_segment(args.review_id)}")
+
+
+@tool(RecommendMonitorActionArgs, changes=True)
+async def recommend_monitor_action(api: Api, args: RecommendMonitorActionArgs):
+    """Append a recommendation to the revision you read. Only a member can decide."""
+    body = _sent(args)
+    body.pop("review_id")
+    return await api.post(
+        f"/v1/components/monitor-reviews/{_segment(args.review_id)}/recommendations",
+        body,
     )
 
 

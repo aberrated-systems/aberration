@@ -868,9 +868,58 @@ export type MonitorAlarmReview = {
   complete: boolean;
 };
 
+export type MonitorDecision = {
+  expected_revision: number;
+  version_digest: string;
+  outcome: "approve" | "decline";
+  note: string;
+};
+
 export type MonitorName = {
   id: string;
   display_name: string;
+};
+
+export type MonitorRecommendation = {
+  action: "request_data" | "propose_revision" | "request_approval";
+  note: string;
+  expected_revision: number;
+};
+
+export type MonitorReviewCreate = {
+  objective: string;
+  constraints: Array<string>;
+  protocol: string;
+  selected_run_id: string;
+  baseline_run_id: string;
+  shadow_monitor_id: string;
+  shadow_start: string;
+  shadow_end: string;
+  cases: Array<ReviewCase>;
+  recommendation: Recommendation;
+};
+
+export type MonitorReviewView = {
+  objective: string;
+  constraints: Array<string>;
+  protocol: string;
+  version_digest: string;
+  dataset_id: string | null;
+  inputs_digest: string;
+  bindings: Record<string, Array<string>>;
+  max_stale_ms: number | null;
+  fuel: number;
+  selected: ReviewedRun;
+  baseline: ReviewedRun;
+  shadow_start: string;
+  shadow_end: string;
+  shadow: MonitorAlarmReview;
+  cases: Array<RecordedCase>;
+  id: string;
+  revision: number;
+  decision_member_permissions: Array<Permission>;
+  recommendations: Array<RecordedRecommendation>;
+  decision: RecordedDecision | null;
 };
 
 export type MonitorStop = {
@@ -975,9 +1024,40 @@ export type ReadingsPart = {
   reading_ids: Array<string>;
 };
 
+export type Recommendation = {
+  action: "request_data" | "propose_revision" | "request_approval";
+  note: string;
+};
+
+export type RecordedCase = {
+  source: "selected" | "baseline" | "shadow";
+  stance: "for" | "against";
+  time_ms: number;
+  ports?: Array<string> | null;
+  finding: string;
+  values: Record<string, unknown> | null;
+  observation: ShadowObservation | null;
+};
+
+export type RecordedDecision = {
+  expected_revision: number;
+  version_digest: string;
+  outcome: "approve" | "decline";
+  note: string;
+  author: ReviewAuthor;
+  created_at: string;
+};
+
 export type RecordedReading = {
   broker_id?: string | null;
   policy_origin?: PolicyOrigin | null;
+};
+
+export type RecordedRecommendation = {
+  action: "request_data" | "propose_revision" | "request_approval";
+  note: string;
+  author: ReviewAuthor;
+  created_at: string;
 };
 
 export type RecordingPreview = {
@@ -1075,6 +1155,20 @@ export type RetentionPolicyStatus = {
   scheduled: boolean;
 };
 
+export type ReviewAuthor = {
+  kind: "agent" | "member";
+  id: number;
+  name: string;
+};
+
+export type ReviewCase = {
+  source: "selected" | "baseline" | "shadow";
+  stance: "for" | "against";
+  time_ms: number;
+  ports?: Array<string> | null;
+  finding: string;
+};
+
 export type ReviewDecision = {
   decision: "approve" | "decline";
   note?: string | null;
@@ -1083,6 +1177,17 @@ export type ReviewDecision = {
 export type ReviewRequest = {
   target: "shadow" | "live";
   note?: string | null;
+};
+
+export type ReviewedRun = {
+  run_id: string;
+  graph_digest: string;
+  runtime_revision: string;
+  passed: boolean;
+  truncated: boolean;
+  evaluated_seconds: number;
+  episodes: number;
+  episodes_per_day: number | null;
 };
 
 export type RoleCreate = {
@@ -1138,6 +1243,16 @@ export type SavedGraphView = {
   updated_at: string;
   graph: Record<string, unknown>;
   layout: Record<string, unknown>;
+};
+
+export type ShadowObservation = {
+  timestamp: string;
+  sequence_number: number;
+  scorable: boolean | null;
+  alarm: boolean;
+  muted: boolean;
+  anomaly_score: number | null;
+  threshold: number;
 };
 
 export type SourceCredentialMetadata = {

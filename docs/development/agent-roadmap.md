@@ -13,7 +13,7 @@ built-in harness and compare it with others. See the
 | Access | Agent keys, per-route grants, generated Python and TypeScript clients, and [MCP tools](../reference/backend-api.md#mcp-server-for-agents). | Can each authorized task be completed without browser state or a member token? |
 | Conversation | The gateway's `api/assistant.py` runs the hosted model. It shares `api/mcp_tools.py` with external agents. A member can switch responders. | Replies run in process. A chat summary cannot reconstruct all the work behind it. |
 | Data | Devices, reading profiles, historical points, measurement and evidence cursors, monitor status and alarm tools. | One reading at a time gives little context about relationships, operating modes or periods when scoring stopped. |
-| Experiments | Dojo datasets, faults and hidden labels. Pinned `aberration.graph/1` graphs can be saved, replayed and started. Rust components run as sandboxed WebAssembly. | [Saved graph runs](../reference/backend-api.md#saved-graph-runs) expose coverage, frozen inputs for comparisons and recorded ports. [Episode reviews](../reference/backend-api.md#comparing-alarm-episodes) use the same policy for replay and live evidence. How should a second agent review and hand the evidence to a member? |
+| Experiments | Dojo datasets, faults and hidden labels. Pinned `aberration.graph/1` graphs can be saved, replayed and started. Rust components run as sandboxed WebAssembly. | [Saved graph runs](../reference/backend-api.md#saved-graph-runs) expose coverage, frozen inputs for comparisons and recorded ports. [Episode reviews](../reference/backend-api.md#comparing-alarm-episodes) use the same policy for replay and live evidence. [Monitor reviews](../reference/backend-api.md#monitor-reviews) preserve cited observations and a version-specific member decision. Exercise the full path with a scripted client. |
 
 Use the running OpenAPI schema and MCP tool list to check availability. See
 the [Dojo design](dojo.md) for the offline evaluation workflow.
@@ -36,12 +36,17 @@ independent of model output. Each step below can ship independently.
 
 ### Start here
 
-**Next is step 5, handoff.** Give another authorized agent the review ID
-without the chat. It should be able to trace the objective and constraints,
-reopen the selected replay and baseline, find supporting and contradictory
-cases, and check the matching shadow evidence. Preserve what the original
-reviewer saw when live retention moves on. Identify the exact version the
-operator is deciding on and who is allowed to approve it.
+**Next, [test the whole journey](#test-the-whole-journey).** Use the cooling
+circuit to check that two clients and an operator can reach a decision from
+recorded readings and a running shadow monitor through public interfaces alone.
+
+Step 5 is complete. A [monitor review](../reference/backend-api.md#monitor-reviews)
+links the objective, constraints, protocol, baseline, selected run, cited cases,
+shadow report and member decision. The server verifies the tested version and
+captures the observations. A recommendation can ask for more data, suggest a
+revision or request approval. A decision closes that review without starting a
+monitor. See `test_monitor_reviews.py` for the HTTP and MCP handoff after chat
+and evidence deletion, concurrent reviewers and changes to access.
 
 Step 4 is complete. [Replay and monitor reviews](../reference/backend-api.md#comparing-alarm-episodes)
 count terminal firing episodes, include muted decisions and divide by

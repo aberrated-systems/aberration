@@ -44,6 +44,7 @@ from .components import GraphRun as GraphRun
 from .components import GraphRunChunk as GraphRunChunk
 from .components import GraphRunSnapshot as GraphRunSnapshot
 from .components import LibraryComponent as LibraryComponent
+from .components import MonitorReview as MonitorReview
 from .conversations import DesignConversation as DesignConversation
 from .conversations import DesignMessage as DesignMessage
 from .dojo import DojoDataset as DojoDataset
