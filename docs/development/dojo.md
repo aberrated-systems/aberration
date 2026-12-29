@@ -49,6 +49,7 @@ Because agents optimizing a graph will naturally fit whatever feedback they can 
 ## What works today
 
 - **Sandboxed component authoring and promotion:** `POST /v1/components`, `/build`, `/replays`, `/reviews` and `/v1/component-policy` (exposed to agents via `get_component_template`, `write_component`, `replay_component` and `request_component_review`). Incremental rebuilds complete in under a second.
+- **Graph validation:** [`validate_graph`](../reference/backend-api.md#check-a-graph-before-replay) checks a pinned document, bindings and available cards without loading measurements, labels or models. Replay uses the same checks before freezing inputs or creating a fault dataset.
 - **Multi-node graph replay (browser, server and CLI):**
   - **In-browser Web Worker** (`Replay in the browser` in Composer) runs pure-Wasm `aberration.graph/1` pipelines via `jco`-transpiled modules with bit-identical IEEE-754 parity against Wasmtime.
   - **Server replay** (`POST /v1/components/replay-graph` and `replay_graph` MCP tool / SDK helper) executes `aberration-host` inside an isolated namespace, batches host-backed `timestral-forecaster@0.1.0` and `window-scorer@0.1.0` calls, computes multivariate `peak_attributions` and per-firing `attributions`, and reports recall and detection delay for visible labels covered by scored ticks.

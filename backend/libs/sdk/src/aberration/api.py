@@ -988,6 +988,31 @@ class Fuel(TypedDict):
     series: list[tuple[int, int]]
 
 
+class GraphDocument(TypedDict):
+    format: Literal["aberration.graph/1"]
+    title: str
+    inputs: list[GraphInput]
+    nodes: list[GraphNode]
+    wires: list[GraphWire]
+
+
+class GraphInput(TypedDict):
+    """Use either reading or readings."""
+
+    id: str
+    reading: NotRequired[GraphReading]
+    readings: NotRequired[list[GraphReading]]
+
+
+class GraphNode(TypedDict):
+    id: str
+    # name@card.version
+    component: str
+    # wasm_digest or host digest
+    digest: str
+    settings: NotRequired[dict[str, Any]]
+
+
 class GraphPart(TypedDict):
     type: NotRequired[Literal["graph"]]
     # Saved graph id when persisted in /v1/components/graphs.
@@ -1002,6 +1027,12 @@ class GraphPart(TypedDict):
     # Optional compact graph replay summary (ticks, passed, fired_count,
     # label_evaluation).
     replay: NotRequired[dict[str, Any] | None]
+
+
+class GraphReading(TypedDict):
+    source: str
+    entity: str
+    field: str
 
 
 class GraphRecordingPage(TypedDict):
@@ -1043,10 +1074,8 @@ class GraphReplayCoverage(TypedDict):
 
 class GraphReplayCreate(TypedDict):
     alarm_policy: NotRequired[AlarmPolicy]
-    # Pinned aberration.graph/1 component graph definition.
-    graph: dict[str, Any]
-    # Map each graph input id to reading id(s) (or Dojo series names/ids when dataset_id
-    # is set). Omit only when supplying readings_csv.
+    graph: GraphDocument
+    # Ordered reading IDs or dataset series per input ID. Optional with readings_csv.
     bindings: NotRequired[dict[str, list[str]] | None]
     # Optional inline readings CSV (`time,<input>,...`) for replaying composer
     # recordings on the server without catalogue bindings.
@@ -1136,7 +1165,7 @@ class GraphReplayView(TypedDict):
 class GraphRunReplay(TypedDict):
     # A pinned graph with the same ordered input IDs and widths. Omit to repeat the
     # original.
-    graph: NotRequired[dict[str, Any] | None]
+    graph: NotRequired[GraphDocument | None]
 
 
 class GraphRunView(TypedDict):
@@ -1155,6 +1184,22 @@ class GraphRunView(TypedDict):
     fuel: int
     ports: list[str]
     result: GraphReplayView
+
+
+class GraphValidationRequest(TypedDict):
+    graph: GraphDocument
+    # Ordered reading IDs or dataset series per input ID.
+    bindings: dict[str, list[str]]
+    dataset_id: NotRequired[str | None]
+
+
+class GraphValidationView(TypedDict):
+    valid: Literal[True]
+    input_widths: dict[str, int]
+    warnings: list[str]
+
+
+GraphWire = TypedDict("GraphWire", {"from": str, "to": str})
 
 
 class HTTPValidationError(TypedDict):
@@ -3039,6 +3084,14 @@ class Operations:
         `POST /v1/components/host-models/download` · agent keys: any
         """
         return self._call("POST", "/v1/components/host-models/download", body=body)
+
+    def validate_graph(self, body: GraphValidationRequest) -> GraphValidationView:
+        """Check the graph, component pins, wiring and bindings without loading readings
+        or running components. Include dataset_id to check series references.
+
+        `POST /v1/components/validate-graph` · agent keys: any
+        """
+        return self._call("POST", "/v1/components/validate-graph", body=body)
 
     def replay_component_graph(self, body: GraphReplayCreate) -> GraphReplayView:
         """Replay a pinned `aberration.graph/1` component graph over recorded

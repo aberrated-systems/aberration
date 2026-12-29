@@ -45,7 +45,13 @@ test("sends bearer auth, encodes path segments, serializes queries and JSON bodi
   // Shared request/response models must keep defaulted fields optional so callers
   // can construct minimal payloads without filling in every server default.
   const request: GraphReplayCreate = {
-    graph: { format: "aberration.graph/1", title: "Smoke", inputs: [], nodes: [] },
+    graph: {
+      format: "aberration.graph/1",
+      title: "Smoke",
+      inputs: [{ id: "value", reading: { source: "plant", entity: "oven", field: "temp" } }],
+      nodes: [{ id: "rule", component: "rule@1", digest: "sha256:" + "1".repeat(64) }],
+      wires: [{ from: "value", to: "rule.x" }],
+    },
     bindings: { value: ["s1"] },
   };
 

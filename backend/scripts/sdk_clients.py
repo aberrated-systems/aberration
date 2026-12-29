@@ -176,15 +176,19 @@ def python_model(model: str, schema: dict) -> str:
             text = comment(schema["description"], "") + text
         return text
     required = set(schema.get("required", []))
+    fields = {
+        field: python(value) if field in required else f"NotRequired[{python(value)}]"
+        for field, value in properties.items()
+    }
+    if any(not field.isidentifier() or keyword.iskeyword(field) for field in fields):
+        items = ", ".join(f"{field!r}: {kind}" for field, kind in fields.items())
+        return f"{name(model)} = TypedDict({name(model)!r}, {{{items}}})\n"
     text = f"class {name(model)}(TypedDict):\n"
     text += docstring(schema.get("description", ""), "    ")
     for field, value in properties.items():
         if value.get("description"):
             text += comment(value["description"], "    ")
-        kind = python(value)
-        text += (
-            f"    {field}: {kind if field in required else f'NotRequired[{kind}]'}\n"
-        )
+        text += f"    {field}: {fields[field]}\n"
     return text
 
 

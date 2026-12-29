@@ -21,7 +21,11 @@ import anyio
 import httpx2
 from off_key_core.schemas.agents import AgentProfile
 from off_key_core.schemas.alarm_review import AlarmPolicy, MonitorAlarmQuery
-from off_key_core.schemas.components import GraphRecordingQuery, GraphRunReplay
+from off_key_core.schemas.components import (
+    GraphRecordingQuery,
+    GraphRunReplay,
+    GraphValidationRequest,
+)
 from off_key_core.schemas.conversations import Identifier, Reference
 from off_key_core.schemas.monitor_reviews import (
     MonitorRecommendation,
@@ -33,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 INSTRUCTIONS = (
     "Use only offered tools. Start with get_access and list_devices. "
-    "Start a pinned graph with get_graph_template. "
+    "Start with get_graph_template and check it with validate_graph before replay. "
     "Check build_state, passed, scored time and gaps before comparing results. "
     "Use replay_graph_run on frozen inputs. Label simulated incidents. "
     "Unlabelled time cannot establish false alarms. Cite evidence and use the latest "
@@ -469,23 +473,18 @@ class InjectedFault(Args):
     value: float | None = Field(default=None, description="Freeze, out_of_range.")
 
 
-class GraphReplayArgs(Args):
+@tool(GraphValidationRequest)
+async def validate_graph(api: Api, args: GraphValidationRequest):
+    """Check graph pins, wiring and bindings without replaying or copying data.
+    With dataset_id, check series names or IDs too."""
+    body = args.model_dump(
+        mode="json", include=set(GraphValidationRequest.model_fields)
+    )
+    return await api.post("/v1/components/validate-graph", body)
+
+
+class GraphReplayArgs(GraphValidationRequest):
     alarm_policy: AlarmPolicy = Field(default_factory=AlarmPolicy)
-    graph: dict[str, Any] = Field(description="Pinned aberration.graph/1 document.")
-    bindings: dict[str, list[str]] = Field(
-        min_length=1,
-        description=(
-            "Map each graph input id to reading id(s) (or Dojo series names/ids "
-            "when dataset_id is set)."
-        ),
-    )
-    dataset_id: str | None = Field(
-        default=None,
-        description=(
-            "Optional Dojo dataset id to replay against instead of live telemetry "
-            "history; `days` is then not used."
-        ),
-    )
     days: int = Field(
         default=7,
         ge=1,
@@ -526,6 +525,7 @@ async def replay_graph(api: Api, args: GraphReplayArgs):
     for the maximum gap and warm-up. Compare alarms.episodes_per_day."""
     dataset_id = args.dataset_id
     if args.faults:
+        await validate_graph(api, args)
         if dataset_id:
             dataset = await api.get(f"/v1/dojo/datasets/{_segment(dataset_id)}")
         else:
@@ -1265,8 +1265,8 @@ class GraphTemplate(Args):
 @tool(GraphTemplate)
 async def get_graph_template(api: Api, args: GraphTemplate):
     """Make a pinned aberration.graph/1 example with one WebAssembly step
-    taking value or features inputs. Pass the graph and bindings directly to
-    replay_graph. Edit settings to override defaults. To add steps, copy
+    taking value or features inputs. Pass graph and bindings to validate_graph
+    and replay_graph. Edit settings to override defaults. To add steps, copy
     graph_pin into each node and wire node.output to node.input by port name."""
     component = await read_library(api, LibraryRef(component_id=args.component_id))
     if "graph_pin" not in component or not component.get("card"):

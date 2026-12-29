@@ -12,17 +12,20 @@ from off_key_core.schemas.components import GraphReplayCreate
 from off_key_domain.errors import ValidationError
 from off_key_domain.services.components.graph_inputs import Column, GraphInputs
 from off_key_domain.services.components.graph_runs import GraphRunAccess
+from off_key_domain.services.components.graph_validation import GraphArtifacts
 from off_key_domain.services.components.library import ComponentLibrary
 from off_key_domain.services.components.replay_limits import validate_dataset_replay
 from off_key_domain.services.components.sandbox import Ran
 from sqlalchemy import create_engine, insert
 from sqlalchemy.orm import Session
 
+READING = {"source": "plant", "entity": "oven", "field": "temperature"}
 GRAPH = {
     "format": "aberration.graph/1",
-    "inputs": [{"id": "x", "reading": {}}],
-    "nodes": [],
-    "wires": [],
+    "title": "Temperature",
+    "inputs": [{"id": "x", "reading": READING}],
+    "nodes": [{"id": "r", "component": "rule@1", "digest": "sha256:" + "f" * 64}],
+    "wires": [{"from": "x", "to": "r.x"}],
 }
 
 
@@ -67,7 +70,9 @@ def dataset():
         db.get.side_effect = session.get
         sandbox = AsyncMock()
         library = ComponentLibrary(db, sandbox=sandbox)
-        library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+        library._resolve_graph_artifacts = AsyncMock(
+            return_value=GraphArtifacts({}, [], [])
+        )
         request = GraphReplayCreate(
             graph=GRAPH, dataset_id="data", bindings={"x": ["sensor"]}
         )
@@ -137,7 +142,7 @@ async def test_uneven_series_can_share_a_tick_at_the_value_limit(dataset, monkey
         ],
     )
     request = GraphReplayCreate(
-        graph=GRAPH | {"inputs": [{"id": "x", "readings": [{}, {}]}]},
+        graph=GRAPH | {"inputs": [{"id": "x", "readings": [READING, READING]}]},
         dataset_id="data",
         bindings={"x": ["sensor", "y"]},
     )
@@ -160,7 +165,11 @@ def model_request(width, model, **settings):
     return GraphReplayCreate(
         graph={
             **GRAPH,
-            "inputs": [{"id": "x", "readings": [{}] * width}],
+            "inputs": [
+                {"id": "x", "reading": READING}
+                if width == 1
+                else {"id": "x", "readings": [READING] * width}
+            ],
             "nodes": [
                 {
                     "id": "score",
@@ -231,7 +240,7 @@ async def test_only_the_input_wired_to_the_model_counts_toward_its_windows(
 ):
     library, sandbox, _, _ = dataset
     request = model_request(1, TIMESTRAL_NAME, context=2048, stride=2)
-    request.graph["inputs"].append({"id": "y", "readings": [{}] * 16})
+    request.graph["inputs"].append({"id": "y", "readings": [READING] * 16})
     request.bindings["y"] = ["sensor"] * 16
     ticks = range(2500)
     columns = {"x": [(i, 1.0) for i in ticks]}

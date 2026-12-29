@@ -24,6 +24,8 @@ from off_key_core.schemas.components import (
     GraphReplayView,
     GraphRunReplay,
     GraphRunView,
+    GraphValidationRequest,
+    GraphValidationView,
     HostBuiltinComponentView,
     HostModelDownloadRequest,
     HostModelStatus,
@@ -195,6 +197,21 @@ def _graph_access(
     return GraphRunAccess(
         caller, member is None or Permission.use_dojo in member.permissions
     )
+
+
+@router.post(
+    "/validate-graph",
+    response_model=GraphValidationView,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def validate_graph(
+    request: GraphValidationRequest,
+    access: GraphRunAccess = Depends(_graph_access),
+    library: ComponentLibrary = Depends(get_component_library),
+):
+    """Check the graph, component pins, wiring and bindings without loading readings
+    or running components. Include dataset_id to check series references."""
+    return await library.validate_graph(access, request)
 
 
 @router.post(

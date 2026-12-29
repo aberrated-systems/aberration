@@ -19,7 +19,7 @@ from off_key_core.components.artifacts import required_components
 from off_key_core.db.base import get_db_async
 from off_key_core.db.models import Agent
 from off_key_core.schemas.alarm_review import AlarmPolicy
-from off_key_domain.errors import InfrastructureError
+from off_key_domain.errors import InfrastructureError, ValidationError
 from off_key_domain.services.alarm_review import AlarmReviewer
 
 from tests.support.gateway import BY_KEY, BY_MEMBER, Callers, agent, member, returning
@@ -33,6 +33,7 @@ WITHOUT_THE_GRANT = [
     "list_devices",
     "list_readings",
     "profile_reading",
+    "validate_graph",
     "replay_graph",
     "get_graph_run",
     "get_graph_run_recording",
@@ -1016,6 +1017,39 @@ def test_a_reply_shows_a_component_or_its_replay():
 
 
 @pytest.mark.asyncio
+async def test_invalid_graph_never_creates_a_fault_dataset(gateway, key, stores):
+    stores.components.validate_graph.side_effect = ValidationError("Wrong digest")
+    request = {
+        "graph": {
+            "format": "aberration.graph/1",
+            "title": "Motor",
+            "inputs": [
+                {
+                    "id": "p",
+                    "reading": {"source": "s", "entity": "motor", "field": "power"},
+                }
+            ],
+            "nodes": [
+                {"id": "n", "component": "rule@1", "digest": "sha256:" + "0" * 64}
+            ],
+            "wires": [{"from": "p", "to": "n.x"}],
+        },
+        "bindings": {"p": ["power"]},
+    }
+    async with connected(gateway) as client:
+        failed = await client.call_tool("validate_graph", request)
+        assert failed.is_error and said(failed) == "Wrong digest"
+        fault = {"reading": "power", "kind": "step", "start": THEN, "end": LATER}
+        for extra in ({}, {"dataset_id": "d"}):
+            result = await client.call_tool(
+                "replay_graph", request | extra | {"faults": [fault]}
+            )
+            assert result.is_error and said(result) == "Wrong digest"
+    assert not stores.datasets.mock_calls
+    stores.components.replay_graph.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_an_agent_replays_a_component_graph_and_injects_faults(
     gateway, key, stores
 ):
@@ -1065,6 +1099,11 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
         "wires": [{"from": "x", "to": "rule.value"}],
     }
     window = {"start": THEN, "end": LATER}
+    stores.components.validate_graph.return_value = {
+        "valid": True,
+        "input_widths": {"x": 1},
+        "warnings": [],
+    }
     stores.components.replay_graph.return_value = {
         "run_id": "test-run",
         "alarms": AlarmReviewer(AlarmPolicy()).result(),
@@ -1158,6 +1197,7 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
     assert result["manifest"]["graph"] == graph
     assert result["manifest"]["input_digest"] == "sha256:" + "2" * 64
     assert result["label_evaluation"]["recall"] == 1.0
+    stores.components.validate_graph.assert_awaited_once()
     assert stores.datasets.import_history.await_count == 1
     assert stores.datasets.inject_faults.await_count == 1
     assert stores.components.replay_graph.await_count == 1

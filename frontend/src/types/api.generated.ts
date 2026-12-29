@@ -491,6 +491,27 @@ export type Fuel = {
   series: Array<[number, number]>;
 };
 
+export type GraphDocument = {
+  format: "aberration.graph/1";
+  title: string;
+  inputs: Array<GraphInput>;
+  nodes: Array<GraphNode>;
+  wires: Array<GraphWire>;
+};
+
+export type GraphInput = {
+  id: string;
+  reading?: GraphReading;
+  readings?: Array<GraphReading>;
+};
+
+export type GraphNode = {
+  id: string;
+  component: string;
+  digest: string;
+  settings?: Record<string, unknown>;
+};
+
 export type GraphPart = {
   type: "graph";
   saved_graph_id?: string | null;
@@ -499,6 +520,12 @@ export type GraphPart = {
   layout?: Record<string, unknown> | null;
   bindings?: Record<string, Array<string>> | null;
   replay?: Record<string, unknown> | null;
+};
+
+export type GraphReading = {
+  source: string;
+  entity: string;
+  field: string;
 };
 
 export type GraphRecordingPage = {
@@ -531,7 +558,7 @@ export type GraphReplayCoverage = {
 
 export type GraphReplayCreate = {
   alarm_policy?: AlarmPolicy;
-  graph: Record<string, unknown>;
+  graph: GraphDocument;
   bindings?: Record<string, Array<string>> | null;
   readings_csv?: string | null;
   dataset_id?: string | null;
@@ -589,7 +616,7 @@ export type GraphReplayView = {
 };
 
 export type GraphRunReplay = {
-  graph?: Record<string, unknown> | null;
+  graph?: GraphDocument | null;
 };
 
 export type GraphRunView = {
@@ -605,6 +632,23 @@ export type GraphRunView = {
   fuel: number;
   ports: Array<string>;
   result: GraphReplayView;
+};
+
+export type GraphValidationRequest = {
+  graph: GraphDocument;
+  bindings: Record<string, Array<string>>;
+  dataset_id?: string | null;
+};
+
+export type GraphValidationView = {
+  valid: true;
+  input_widths: Record<string, number>;
+  warnings: Array<string>;
+};
+
+export type GraphWire = {
+  from: string;
+  to: string;
 };
 
 export type HTTPValidationError = {

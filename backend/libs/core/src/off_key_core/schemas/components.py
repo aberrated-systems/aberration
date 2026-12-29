@@ -20,6 +20,7 @@ from pydantic import (
 
 from ..models.pipeline_digest import digest
 from .alarm_review import AlarmPolicy, AlarmReview
+from .component_graph import GraphBindings, GraphDocument, check_bindings
 from .conversations import Identifier
 from .devices import FeatureAttribution
 from .pipelines import BoundInput
@@ -267,17 +268,33 @@ class ReplayRef(BaseModel):
     created_at: datetime
 
 
+class GraphValidationRequest(_Body):
+    graph: GraphDocument
+    bindings: GraphBindings = Field(
+        description="Ordered reading IDs or dataset series per input ID."
+    )
+    dataset_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def bound_inputs(self) -> "GraphValidationRequest":
+        check_bindings(self.graph, self.bindings)
+        return self
+
+
+class GraphValidationView(BaseModel):
+    valid: Literal[True] = True
+    input_widths: dict[str, int]
+    warnings: list[str]
+
+
 class GraphReplayCreate(_Body):
     alarm_policy: AlarmPolicy = Field(default_factory=AlarmPolicy)
-    graph: dict[str, Any] = Field(
-        description="Pinned aberration.graph/1 component graph definition."
-    )
-    bindings: dict[str, list[str]] | None = Field(
+    graph: GraphDocument
+    bindings: GraphBindings | None = Field(
         default=None,
-        max_length=32,
         description=(
-            "Map each graph input id to reading id(s) (or Dojo series names/ids "
-            "when dataset_id is set). Omit only when supplying readings_csv."
+            "Ordered reading IDs or dataset series per input ID. "
+            "Optional with readings_csv."
         ),
     )
     readings_csv: str | None = Field(
@@ -317,6 +334,16 @@ class GraphReplayCreate(_Body):
             "so the composer can inspect every port across every tick."
         ),
     )
+
+    @model_validator(mode="after")
+    def bound_inputs(self) -> "GraphReplayCreate":
+        if self.dataset_id is not None and self.readings_csv is not None:
+            raise ValueError("Pass either readings_csv or dataset_id.")
+        if self.bindings is not None:
+            check_bindings(self.graph, self.bindings)
+        elif self.readings_csv is None:
+            raise ValueError("Provide bindings for every input or pass readings_csv.")
+        return self
 
 
 class ReplayWindow(BaseModel):
@@ -475,7 +502,7 @@ class GraphRunView(BaseModel):
 
 
 class GraphRunReplay(_Body):
-    graph: dict[str, Any] | None = Field(
+    graph: GraphDocument | None = Field(
         default=None,
         description=(
             "A pinned graph with the same ordered input IDs and widths. "

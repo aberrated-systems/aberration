@@ -299,7 +299,15 @@ def test_replay_graph_posts_to_component_graph_replay():
             ]
         }
     )
-    graph = {"format": "aberration.graph/1", "title": "T", "inputs": [], "nodes": []}
+    graph = {
+        "format": "aberration.graph/1",
+        "title": "T",
+        "inputs": [
+            {"id": "x", "reading": {"source": "s", "entity": "motor", "field": "power"}}
+        ],
+        "nodes": [{"id": "n", "component": "rule@1", "digest": "sha256:" + "0" * 64}],
+        "wires": [{"from": "x", "to": "n.x"}],
+    }
     result = client.replay_graph(
         graph,
         {"x": ["r-power"]},
