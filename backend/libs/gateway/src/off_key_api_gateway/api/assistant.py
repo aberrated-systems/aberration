@@ -40,7 +40,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .hosted_scope import HOSTED_AGENT_SCOPE, HOSTED_MEMBER_SCOPE
 from .mcp_tools import (
-    INSTRUCTIONS,
+    ASSISTANT_INSTRUCTIONS,
     TOOLS,
     Api,
     ApiRefusal,
@@ -119,7 +119,7 @@ ATTACH: BetaToolParam = {
 }
 
 SYSTEM = (
-    INSTRUCTIONS
+    ASSISTANT_INSTRUCTIONS
     + """
 
 You answer a member in a chat of the web app. They may ask about anything the \

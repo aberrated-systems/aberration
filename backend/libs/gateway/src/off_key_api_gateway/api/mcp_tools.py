@@ -30,7 +30,16 @@ from off_key_core.schemas.monitor_reviews import (
 from off_key_core.utils.timestamps import parse_utc_timestamp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-INSTRUCTIONS = """\
+INSTRUCTIONS = (
+    "Use only offered tools. Start with get_access and list_devices. "
+    "Check build_state, passed, scored time and gaps before comparing results. "
+    "Use replay_graph_run on frozen inputs. Label simulated incidents. "
+    "Unlabelled time cannot establish false alarms. Cite evidence and use the latest "
+    "review revision. Only a member can decide. Live monitors stay with members."
+)
+
+
+ASSISTANT_INSTRUCTIONS = """\
 You help members understand and watch the readings of this installation: \
 answer what they ask about readings and alarms, write or compose WebAssembly \
 detection components, replay them on recorded history, and start live or \
@@ -589,6 +598,10 @@ async def replay_graph_run(api: Api, args: RepeatGraphArgs):
 
 class MonitorReviewRef(Args):
     review_id: str
+    summary: bool = Field(
+        default=False,
+        description="Only the ID, revision, latest action and decision outcome.",
+    )
 
 
 class RecommendMonitorActionArgs(MonitorRecommendation):
@@ -597,20 +610,30 @@ class RecommendMonitorActionArgs(MonitorRecommendation):
 
 @tool(MonitorReviewCreate, changes=True)
 async def create_monitor_review(api: Api, args: MonitorReviewCreate):
-    """Save a comparison and shadow evidence. Cite Unix milliseconds and, for
-    replay cases, recorded port names."""
+    """Save two runs on frozen inputs with a matching shadow. Up to 8 constraints
+    and 12 cases. Limit each text field to 1000 characters. Cite Unix milliseconds
+    with 1 to 4 recorded ports for replay cases and no ports for shadow cases."""
     return await api.post("/v1/components/monitor-reviews", _sent(args))
 
 
 @tool(MonitorReviewRef)
 async def get_monitor_review(api: Api, args: MonitorReviewRef):
-    """Reopen a review by ID, including original observations and decision."""
-    return await api.get(f"/v1/components/monitor-reviews/{_segment(args.review_id)}")
+    """Reopen the original observations or use summary to check the latest revision."""
+    review = await api.get(f"/v1/components/monitor-reviews/{_segment(args.review_id)}")
+    if not args.summary:
+        return review
+    return {
+        "id": review["id"],
+        "revision": review["revision"],
+        "latest_action": review["recommendations"][-1]["action"],
+        "decision": review["decision"]["outcome"] if review["decision"] else None,
+    }
 
 
 @tool(RecommendMonitorActionArgs, changes=True)
 async def recommend_monitor_action(api: Api, args: RecommendMonitorActionArgs):
-    """Append a recommendation to the revision you read. Only a member can decide."""
+    """Append a recommendation to the revision you read. Use up to 1000 characters
+    for the note. Only a member can decide."""
     body = _sent(args)
     body.pop("review_id")
     return await api.post(
