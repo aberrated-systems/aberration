@@ -22,16 +22,18 @@ import httpx2
 from off_key_core.schemas.agents import AgentProfile
 from off_key_core.schemas.alarm_review import AlarmPolicy, MonitorAlarmQuery
 from off_key_core.schemas.components import GraphRecordingQuery, GraphRunReplay
-from off_key_core.schemas.conversations import Reference
+from off_key_core.schemas.conversations import Identifier, Reference
 from off_key_core.schemas.monitor_reviews import (
     MonitorRecommendation,
     MonitorReviewCreate,
 )
 from off_key_core.utils.timestamps import parse_utc_timestamp
+from off_key_domain.services.components.library import version_string
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 INSTRUCTIONS = (
     "Use only offered tools. Start with get_access and list_devices. "
+    "Start a pinned graph with get_graph_template. "
     "Check build_state, passed, scored time and gaps before comparing results. "
     "Use replay_graph_run on frozen inputs. Label simulated incidents. "
     "Unlabelled time cannot establish false alarms. Cite evidence and use the latest "
@@ -1191,19 +1193,32 @@ class LibraryRef(Args):
     )
 
 
+def _with_graph_pin(component: dict[str, Any]) -> dict[str, Any]:
+    if component.get("build_state") != "built" or not component.get("wasm_digest"):
+        return component
+    card = component.get("card")
+    version = card["version"] if card else version_string(component["version"])
+    pin = {
+        "component": f"{component['name']}@{version}",
+        "digest": component["wasm_digest"],
+    }
+    return {**component, "graph_pin": pin}
+
+
 @tool(LibraryRef)
 async def read_library(api: Api, args: LibraryRef):
-    """The component library, newest first, with each version's stage: draft,
-    tested, reviewed or live. With component_id, one version: card, source, diff,
-    replays and promotions. With host_models=true, list host-backed models
-    (Timestral forecaster and multivariate window scorer) and service readiness."""
+    """Library versions with stage and graph_pin for built components.
+    Pass component_id for card, source, diff, replays and promotions.
+    Pass host_models=true for host-backed models, pins and service readiness."""
     if args.host_models:
         return await api.get("/v1/components/host-models")
     if args.component_id:
-        return await api.get(f"/v1/components/{_segment(args.component_id)}")
+        return _with_graph_pin(
+            await api.get(f"/v1/components/{_segment(args.component_id)}")
+        )
     params = _sent(args)
     params.pop("host_models", None)
-    return await api.get("/v1/components", params)
+    return [_with_graph_pin(item) for item in await api.get("/v1/components", params)]
 
 
 class HostModelDownloadArgs(Args):
@@ -1227,7 +1242,77 @@ async def download_host_model(api: Api, args: HostModelDownloadArgs):
 async def get_component_template(api: Api, args: Nothing):
     """A src/lib.rs to start a component from, the WIT contract and the rules
     a component meets. Read it before write_component."""
-    return await api.get("/v1/components/template")
+    template = await api.get("/v1/components/template")
+    template["guide"] += (
+        "\n\nRole::Rule emits PortType::Event. Return PortValue::Event when it "
+        "fires and None otherwise. A terminal event counts as a firing. "
+        "Use Role::PostProcessing for PortType::Alarm with evidence bounds. "
+        "Call write_component to build, then get_graph_template with the returned id."
+    )
+    return template
+
+
+class GraphTemplate(Args):
+    component_id: Identifier = Field(
+        description="Built version id from write_component or read_library."
+    )
+    bindings: dict[str, Identifier] = Field(
+        min_length=1,
+        description='One reading id per input port name, e.g. {"flow": "r-flow"}.',
+    )
+
+
+@tool(GraphTemplate)
+async def get_graph_template(api: Api, args: GraphTemplate):
+    """Make a pinned aberration.graph/1 example with one WebAssembly step
+    taking value or features inputs. Pass the graph and bindings directly to
+    replay_graph. Edit settings to override defaults. To add steps, copy
+    graph_pin into each node and wire node.output to node.input by port name."""
+    component = await read_library(api, LibraryRef(component_id=args.component_id))
+    if "graph_pin" not in component or not component.get("card"):
+        raise ApiRefusal(
+            422, "Choose a built version with a card in read_library or check build_log."
+        )
+    ports = component["card"]["inputs"]
+    if not ports:
+        raise ApiRefusal(
+            422, "This step has no inputs. Choose one that takes value or features."
+        )
+    names = [port["name"] for port in ports]
+    if set(names) != args.bindings.keys():
+        raise ApiRefusal(
+            422, f"Provide one reading for each of {', '.join(names)} in bindings."
+        )
+    for port in ports:
+        if port["type"] not in {"value", "features"}:
+            raise ApiRefusal(
+                422,
+                f"Input {port['name']} needs a matching {port['type']} output "
+                "from another step. Start with a step that takes value or features.",
+            )
+    step = "step"
+    while step in args.bindings:
+        step += "_"
+    return {
+        "graph": {
+            "format": "aberration.graph/1",
+            "title": component["title"] or component["name"],
+            "inputs": [
+                {
+                    "id": name,
+                    "reading": {
+                        "source": "bindings",
+                        "entity": name,
+                        "field": args.bindings[name],
+                    },
+                }
+                for name in names
+            ],
+            "nodes": [{"id": step, **component["graph_pin"], "settings": {}}],
+            "wires": [{"from": name, "to": f"{step}.{name}"} for name in names],
+        },
+        "bindings": {name: [args.bindings[name]] for name in names},
+    }
 
 
 class WriteComponent(Args):
@@ -1241,12 +1326,13 @@ class WriteComponent(Args):
 
 @tool(WriteComponent, changes=True)
 async def write_component(api: Api, args: WriteComponent):
-    """Add a Rust component to the library as a draft, a version that never
-    changes, and compile it in the sealed sandbox. Fix what `build_log` says
-    and write the next version."""
+    """Compile an immutable draft. Use id for component_id or parent_id.
+    Copy graph_pin into a graph node for name@card.version and wasm_digest.
+    On failure, fix build_log errors in the next version."""
     written = await api.post("/v1/components", _sent(args))
     built = await api.post(f"/v1/components/{_segment(written['id'])}/build")
-    return {key: written[key] for key in ("id", "name", "version", "stage")} | built
+    version = {key: written[key] for key in ("id", "name", "version", "stage")}
+    return _with_graph_pin(version | built)
 
 
 class ReplayArgs(Args):

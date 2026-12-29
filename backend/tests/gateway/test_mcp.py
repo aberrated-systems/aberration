@@ -15,6 +15,7 @@ from off_key_api_gateway.api.rate_limiter import limiter
 from off_key_api_gateway.app import build_app
 from off_key_api_gateway.settings import AppSettings
 from off_key_core.auth.agents import new_agent_key
+from off_key_core.components.artifacts import required_components
 from off_key_core.db.base import get_db_async
 from off_key_core.db.models import Agent
 from off_key_core.schemas.alarm_review import AlarmPolicy
@@ -55,6 +56,7 @@ WITHOUT_THE_GRANT = [
     "read_library",
     "download_host_model",
     "get_component_template",
+    "get_graph_template",
     "write_component",
     "replay_component",
     "request_component_review",
@@ -1344,6 +1346,228 @@ async def test_reply_to_conversation_attaches_graph_part(gateway, key, stores):
     assert graph_parts[0].saved_graph_id == "g-pump"
     assert graph_parts[0].bindings == {"flow": ["pump/flow"]}
     assert graph_parts[0].replay == {"ticks": 600, "passed": True, "fired_count": 2}
+
+
+@pytest.fixture
+def built_rule():
+    return {
+        "id": "sha256:" + "1" * 64,
+        "name": "pump-rule",
+        "version": 3,
+        "stage": "draft",
+        "title": "Pump rule",
+        "role": "rule",
+        "written_by": "agent",
+        "author_name": "Reviewer",
+        "created_at": THEN,
+        "source": "component!(Pump);",
+        "build_state": "built",
+        "build_seconds": 1.0,
+        "wasm_digest": "sha256:" + "2" * 64,
+        "card": {
+            "title": "Pump rule",
+            "version": "0.3.0",
+            "inputs": [
+                {"name": "flow", "type": "features"},
+                {"name": "speed", "type": "value"},
+            ],
+            "outputs": [{"name": "fired", "type": "event"}],
+        },
+        "parent_id": None,
+        "build_log": None,
+        "conversation_id": None,
+        "diff": None,
+        "versions": [],
+        "replays": [],
+        "promotions": [],
+        "reviewed_for": [],
+    }
+
+
+@pytest.fixture
+def pump_graph(built_rule):
+    return {
+        "format": "aberration.graph/1",
+        "title": "Pump rule",
+        "inputs": [
+            {
+                "id": name,
+                "reading": {"source": "bindings", "entity": name, "field": f"r-{name}"},
+            }
+            for name in ("flow", "speed")
+        ],
+        "nodes": [
+            {
+                "id": "step",
+                "component": "pump-rule@0.3.0",
+                "digest": built_rule["wasm_digest"],
+                "settings": {},
+            }
+        ],
+        "wires": [
+            {"from": "flow", "to": "step.flow"},
+            {"from": "speed", "to": "step.speed"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments", "evidence"),
+    [
+        (
+            "replay_graph",
+            {"bindings": {"flow": ["r-flow"], "speed": ["r-speed"]}},
+            {"run_id": "first", "ticks": 0, "coverage": {"scored_ticks": 0}},
+        ),
+        (
+            "replay_graph_run",
+            {"run_id": "first"},
+            {"run_id": "second", "ticks": 7, "fired": [{"port": "rule.fired"}]},
+        ),
+        (
+            "replay_component",
+            {"component_id": "draft", "reading_id": "r-flow"},
+            {"id": "test", "ticks": 7, "summary": {"fired_count": 1}},
+        ),
+    ],
+)
+async def test_replay_errors_keep_the_result(
+    gateway, key, monkeypatch, name, arguments, evidence, pump_graph
+):
+    if name == "replay_graph":
+        arguments = {"graph": pump_graph, **arguments}
+    failure = {"tick": evidence["ticks"], "time": 1000, "reason": "out of fuel"}
+    result = {**evidence, "passed": False, "failure": failure}
+    monkeypatch.setattr(mcp_tools.Api, "post", AsyncMock(return_value=result))
+    async with connected(gateway) as client:
+        response = await client.call_tool(name, arguments)
+    assert response.is_error
+    answer = json.loads(response.content[0].text)
+    assert failure["reason"] in answer.pop("error")
+    assert answer == result
+
+
+@pytest.mark.asyncio
+async def test_component_template_explains_the_rule_and_alarm_roles(
+    gateway, key, stores
+):
+    template = {"source": "component!(Pump);", "wit": "contract", "guide": "Rules"}
+    stores.components.template = MagicMock(return_value=template)
+    async with connected(gateway) as client:
+        result = said(await client.call_tool("get_component_template", {}))
+    assert "Role::Rule" in result["guide"] and "PortType::Event" in result["guide"]
+    assert (
+        "Role::PostProcessing" in result["guide"]
+        and "PortType::Alarm" in result["guide"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_error_keeps_draft_id_and_log_but_has_no_pin(
+    gateway, key, stores, built_rule
+):
+    draft = built_rule | {
+        "build_state": "failed",
+        "build_log": "a rule gives event, so output fired cannot be alarm",
+        "card": None,
+        "wasm_digest": None,
+    }
+    stores.components.write.return_value = (draft, True)
+    stores.components.build.return_value = draft
+    stores.components.read.return_value = draft
+    async with connected(gateway) as client:
+        built = await client.call_tool(
+            "write_component", {"name": draft["name"], "source": draft["source"]}
+        )
+        read = await client.call_tool("read_library", {"component_id": draft["id"]})
+        template = await client.call_tool(
+            "get_graph_template",
+            {"component_id": draft["id"], "bindings": {"flow": "r-flow"}},
+        )
+    assert built.is_error
+    answer = json.loads(built.content[0].text)
+    assert "parent_id" in answer["error"]
+    assert answer["build_state"] == "failed"
+    assert answer["id"] == draft["id"]
+    assert answer["build_log"] == draft["build_log"]
+    assert "graph_pin" not in answer
+    assert not read.is_error and "graph_pin" not in said(read)
+    assert template.is_error and "build_log" in said(template)
+
+
+@pytest.mark.asyncio
+async def test_build_and_library_supply_the_same_pin_as_the_graph_template(
+    gateway, key, stores, built_rule, pump_graph
+):
+    stores.components.write.return_value = (built_rule, True)
+    stores.components.build.return_value = built_rule
+    stores.components.listed.return_value = [built_rule]
+    stores.components.read.return_value = built_rule
+    component = {"component_id": built_rule["id"]}
+    async with connected(gateway) as client:
+        built = await client.call_tool(
+            "write_component",
+            {"name": built_rule["name"], "source": built_rule["source"]},
+        )
+        [listed] = said(await client.call_tool("read_library", {}))
+        read = said(await client.call_tool("read_library", component))
+        template = said(
+            await client.call_tool(
+                "get_graph_template",
+                component | {"bindings": {"speed": "r-speed", "flow": "r-flow"}},
+            )
+        )
+    pin = {"component": "pump-rule@0.3.0", "digest": built_rule["wasm_digest"]}
+    assert not built.is_error
+    assert said(built)["graph_pin"] == listed["graph_pin"] == read["graph_pin"] == pin
+    args = mcp_tools.GraphReplayArgs.model_validate(template)
+    assert args.bindings == {"flow": ["r-flow"], "speed": ["r-speed"]}
+    assert required_components(template["graph"]) == {
+        "pump-rule": built_rule["wasm_digest"]
+    }
+    assert template["graph"] == pump_graph
+    assert stores.components.read.await_args.args == (key, built_rule["id"])
+
+
+@pytest.mark.asyncio
+async def test_graph_template_requires_a_built_card(gateway, key, stores, built_rule):
+    stores.components.read.return_value = built_rule | {"card": None}
+    async with connected(gateway) as client:
+        args = {"component_id": built_rule["id"], "bindings": {"flow": "r-flow"}}
+        result = await client.call_tool("get_graph_template", args)
+    assert result.is_error and "built" in said(result)
+
+
+@pytest.mark.asyncio
+async def test_graph_template_explains_which_ports_need_wires(
+    gateway, key, stores, built_rule
+):
+    stores.components.read.return_value = built_rule
+    args = {"component_id": built_rule["id"], "bindings": {"flow": "r-flow"}}
+    async with connected(gateway) as client:
+        missing = await client.call_tool("get_graph_template", args)
+        built_rule["card"]["inputs"] = []
+        empty = await client.call_tool("get_graph_template", args)
+        built_rule["card"]["inputs"] = [{"name": "flow", "type": "score"}]
+        incompatible = await client.call_tool("get_graph_template", args)
+    assert missing.is_error and "speed" in said(missing)
+    assert empty.is_error and "no input" in said(empty)
+    assert incompatible.is_error and "score" in said(incompatible)
+
+
+@pytest.mark.asyncio
+async def test_a_graph_input_and_its_step_use_different_ids(
+    gateway, key, stores, built_rule
+):
+    built_rule["card"]["inputs"] = [{"name": "step", "type": "value"}]
+    stores.components.read.return_value = built_rule
+    async with connected(gateway) as client:
+        args = {"component_id": built_rule["id"], "bindings": {"step": "r-flow"}}
+        graph = said(await client.call_tool("get_graph_template", args))["graph"]
+    [node] = graph["nodes"]
+    assert node["id"] != "step"
+    assert graph["wires"] == [{"from": "step", "to": f"{node['id']}.step"}]
 
 
 @pytest.mark.asyncio
