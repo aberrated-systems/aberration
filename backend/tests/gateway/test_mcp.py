@@ -1589,11 +1589,18 @@ async def test_graph_template_explains_which_ports_need_wires(
         missing = await client.call_tool("get_graph_template", args)
         built_rule["card"]["inputs"] = []
         empty = await client.call_tool("get_graph_template", args)
-        built_rule["card"]["inputs"] = [{"name": "flow", "type": "score"}]
+        built_rule["card"]["inputs"] = [{"name": "score", "type": "score"}]
         incompatible = await client.call_tool("get_graph_template", args)
+        built_rule["card"]["inputs"] = [{"name": "flow", "type": "value"}]
+        blank = await client.call_tool(
+            "get_graph_template",
+            {"component_id": built_rule["id"], "bindings": {"flow": "   "}},
+        )
     assert missing.is_error and "speed" in said(missing)
     assert empty.is_error and "no input" in said(empty)
     assert incompatible.is_error and "score" in said(incompatible)
+    assert "from another step" in said(incompatible)
+    assert blank.is_error
 
 
 @pytest.mark.asyncio
@@ -1730,3 +1737,92 @@ async def test_review_summary_checks_revision_without_repeating_evidence():
     assert (await tool.call(api, tool.arguments(review_id="test", summary=True)))[
         "decision"
     ] == "decline"
+
+
+@pytest.mark.asyncio
+async def test_replay_graph_faults_avoid_orphan_datasets_and_remap_series_ids(
+    pump_graph,
+):
+    tool = mcp_tools.TOOLS["replay_graph"]
+    graph = {
+        **pump_graph,
+        "inputs": [pump_graph["inputs"][0]],
+        "wires": [pump_graph["wires"][0]],
+    }
+    fault = {
+        "reading": "typo",
+        "kind": "step",
+        "start": "2026-01-01T00:00:00Z",
+        "end": "2026-01-01T00:05:00Z",
+    }
+
+    # 1. Invalid fault target in history mode fails before creating a dataset.
+    api = AsyncMock()
+    api.post.return_value = {"valid": True, "input_widths": {"flow": 1}, "warnings": []}
+    with pytest.raises(mcp_tools.ApiRefusal, match="typo"):
+        await tool.call(
+            api,
+            tool.arguments(graph=graph, bindings={"flow": ["r-flow"]}, faults=[fault]),
+        )
+    assert [call.args[0] for call in api.post.await_args_list] == [
+        "/v1/components/validate-graph"
+    ]
+
+    # 2. Failed fault injection cleans up the newly created history dataset.
+    api = AsyncMock()
+
+    async def fail_faults(path, body=None):
+        if path == "/v1/components/validate-graph":
+            return {"valid": True, "input_widths": {"flow": 1}, "warnings": []}
+        if path == "/v1/dojo/datasets/history":
+            return {
+                "id": "ds-temp",
+                "series": [{"id": "s-1", "name": "flow", "reading_id": "r-flow"}],
+            }
+        raise mcp_tools.ApiRefusal(422, "bad fault window")
+
+    api.post.side_effect = fail_faults
+    with pytest.raises(mcp_tools.ApiRefusal, match="bad fault window"):
+        await tool.call(
+            api,
+            tool.arguments(
+                graph=graph,
+                bindings={"flow": ["r-flow"]},
+                faults=[fault | {"reading": "r-flow"}],
+            ),
+        )
+    api.delete.assert_awaited_once_with("/v1/dojo/datasets/ds-temp")
+
+    # 3. Dataset mode with series UUID bindings remaps to the fault copy's series ID.
+    api = AsyncMock()
+    api.get.return_value = {
+        "id": "ds-orig",
+        "series": [
+            {"id": "orig-s1", "position": 0, "name": "flow", "reading_id": None}
+        ],
+    }
+
+    async def copy_and_replay(path, body=None):
+        if path == "/v1/components/validate-graph":
+            return {"valid": True, "input_widths": {"flow": 1}, "warnings": []}
+        if path == "/v1/dojo/datasets/ds-orig/faults":
+            return {
+                "id": "ds-copy",
+                "series": [
+                    {"id": "copy-s1", "position": 0, "name": "flow", "reading_id": None}
+                ],
+            }
+        return {"passed": True, "ticks": 1, "body": body}
+
+    api.post.side_effect = copy_and_replay
+    out = await tool.call(
+        api,
+        tool.arguments(
+            graph=graph,
+            dataset_id="ds-orig",
+            bindings={"flow": ["orig-s1"]},
+            faults=[fault | {"reading": "orig-s1"}],
+        ),
+    )
+    assert out["body"]["dataset_id"] == "ds-copy"
+    assert out["body"]["bindings"] == {"flow": ["copy-s1"]}

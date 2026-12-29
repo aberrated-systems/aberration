@@ -8,7 +8,7 @@ key, and any replica answers it.
 """
 
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -67,21 +67,29 @@ async def _list_tools(
 
 def _execution_error(name: str, result: Any) -> str | None:
     """Report failed executions while allowing callers to read their results."""
-    if name == "write_component" and result["build_state"] == "failed":
+    if not isinstance(result, Mapping):
+        return None
+    if name == "write_component" and result.get("build_state") == "failed":
         return "Build failed. Check build_log and use the latest id as parent_id."
-    if (
-        name in {"replay_component", "replay_graph", "replay_graph_run"}
-        and not result["passed"]
-    ):
+    if name in {
+        "replay_component",
+        "replay_graph",
+        "replay_graph_run",
+    } and not result.get("passed"):
         failure = result.get("failure")
         reason = failure["reason"] if failure else "Execution stopped early."
-        return f"Replay failed after {result['ticks']} ticks. {reason}"
+        return f"Replay failed after {result.get('ticks', 0)} ticks. {reason}"
     return None
 
 
 def _answer(said: Any = None, *, error: str | None = None) -> types.CallToolResult:
     if error is not None:
-        said = {"error": error, **(said or {})}
+        extra = (
+            {k: v for k, v in said.items() if k != "error"}
+            if isinstance(said, Mapping)
+            else {}
+        )
+        said = {"error": error, **extra}
     text = said if isinstance(said, str) else json.dumps(said, separators=(",", ":"))
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=text)], is_error=error is not None

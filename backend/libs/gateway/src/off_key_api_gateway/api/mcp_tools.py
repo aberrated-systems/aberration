@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from statistics import median
 from types import FunctionType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import anyio
@@ -524,15 +524,25 @@ async def replay_graph(api: Api, args: GraphReplayArgs):
     limits, missing values and ticks eligible for scoring. Set alarm_policy
     for the maximum gap and warm-up. Compare alarms.episodes_per_day."""
     dataset_id = args.dataset_id
+    bindings = args.bindings
     if args.faults:
         await validate_graph(api, args)
+        created_history_id: str | None = None
         if dataset_id:
             dataset = await api.get(f"/v1/dojo/datasets/{_segment(dataset_id)}")
         else:
+            reading_ids = sorted({ref for refs in bindings.values() for ref in refs})
+            named = {
+                name for item in args.faults for name in (item.reading, *item.also)
+            }
+            unknown = sorted(named - set(reading_ids))
+            if unknown:
+                raise ApiRefusal(
+                    422,
+                    "Faults name readings the replay does not bind: "
+                    + ", ".join(unknown),
+                )
             now = datetime.now(UTC)
-            reading_ids = sorted(
-                {ref for refs in args.bindings.values() for ref in refs}
-            )
             dataset = await api.post(
                 "/v1/dojo/datasets/history",
                 {
@@ -542,12 +552,20 @@ async def replay_graph(api: Api, args: GraphReplayArgs):
                     "end": now.isoformat(),
                 },
             )
+            created_history_id = dataset["id"]
         series = _bound(dataset)
-        dataset = await _with_faults(api, dataset, series, args)
-        dataset_id = dataset["id"]
+        try:
+            copied = await _with_faults(api, dataset, series, args)
+        except ApiRefusal:
+            if created_history_id is not None:
+                await api.delete(f"/v1/dojo/datasets/{_segment(created_history_id)}")
+            raise
+        if dataset_id:
+            bindings = _remap_series_bindings(bindings, dataset, copied)
+        dataset_id = copied["id"]
     payload: dict[str, Any] = {
         "graph": args.graph,
-        "bindings": args.bindings,
+        "bindings": bindings,
         "days": args.days,
     }
     if dataset_id is not None:
@@ -645,12 +663,36 @@ async def recommend_monitor_action(api: Api, args: RecommendMonitorActionArgs):
 
 
 def _bound(dataset: Mapping[str, Any]) -> dict[str, str]:
-    """A dataset's series by the reading they were copied from and by name."""
+    """A dataset's series by ID, by name and by the reading they were copied from."""
+    by_id = {item["id"]: item["id"] for item in dataset["series"]}
     named = {item["name"]: item["id"] for item in dataset["series"]}
-    return named | {
-        item["reading_id"]: item["id"]
-        for item in dataset["series"]
-        if item.get("reading_id")
+    return (
+        by_id
+        | named
+        | {
+            item["reading_id"]: item["id"]
+            for item in dataset["series"]
+            if item.get("reading_id")
+        }
+    )
+
+
+def _remap_series_bindings(
+    bindings: Mapping[str, list[str]],
+    original: Mapping[str, Any],
+    copied: Mapping[str, Any],
+) -> dict[str, list[str]]:
+    copied_by_pos = {
+        item.get("position", index): item["id"]
+        for index, item in enumerate(copied.get("series") or [])
+    }
+    remap = {
+        item["id"]: copied_by_pos[item.get("position", index)]
+        for index, item in enumerate(original.get("series") or [])
+        if item.get("position", index) in copied_by_pos
+    }
+    return {
+        key: [remap.get(ref, ref) for ref in refs] for key, refs in bindings.items()
     }
 
 
@@ -1256,7 +1298,7 @@ class GraphTemplate(Args):
     component_id: Identifier = Field(
         description="Built version id from write_component or read_library."
     )
-    bindings: dict[str, Identifier] = Field(
+    bindings: dict[str, Annotated[Identifier, Field(pattern=r"\S")]] = Field(
         min_length=1,
         description='One reading id per input port name, e.g. {"flow": "r-flow"}.',
     )
@@ -1278,11 +1320,6 @@ async def get_graph_template(api: Api, args: GraphTemplate):
         raise ApiRefusal(
             422, "This step has no inputs. Choose one that takes value or features."
         )
-    names = [port["name"] for port in ports]
-    if set(names) != args.bindings.keys():
-        raise ApiRefusal(
-            422, f"Provide one reading for each of {', '.join(names)} in bindings."
-        )
     for port in ports:
         if port["type"] not in {"value", "features"}:
             raise ApiRefusal(
@@ -1290,6 +1327,11 @@ async def get_graph_template(api: Api, args: GraphTemplate):
                 f"Input {port['name']} needs a matching {port['type']} output "
                 "from another step. Start with a step that takes value or features.",
             )
+    names = [port["name"] for port in ports]
+    if set(names) != args.bindings.keys():
+        raise ApiRefusal(
+            422, f"Provide one reading for each of {', '.join(names)} in bindings."
+        )
     step = "step"
     while step in args.bindings:
         step += "_"
