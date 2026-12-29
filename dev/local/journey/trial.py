@@ -3,6 +3,7 @@
 import argparse
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -15,40 +16,111 @@ IMAGE = "aberration-journey-sol:0.167.0"
 NETWORK = PROJECT + "_participants"
 PATH = ROOT / "cooling-sol"
 DIRECTIONS = Path.home() / "Downloads" / "aberration-local-journey"
-READ = [
-    "get_access",
-    "get_system_health",
-    "list_devices",
-    "list_readings",
-    "profile_reading",
-    "get_values",
-    "read_library",
-    "get_dataset",
-    "get_dataset_values",
-    "profile_series",
-    "get_graph_run",
-    "get_graph_run_recording",
-    "list_monitors",
-    "get_monitor",
-    "get_monitor_alarms",
-    "find_alarms",
-    "get_monitor_review",
-]
+READ = {
+    "get_access": set(),
+    "get_system_health": set(),
+    "list_devices": set(),
+    "list_readings": {"device_id"},
+    "profile_reading": {"reading_id"},
+    "get_values": {"reading_id", "start", "end"},
+    "read_library": {"component_id", "name"},
+    "get_dataset": {"dataset_id"},
+    "get_dataset_values": {"dataset_id", "series"},
+    "profile_series": {"dataset_id"},
+    "get_graph_run": {"run_id"},
+    "get_graph_run_recording": {"run_id", "ports", "start_ms", "end_ms"},
+    "list_monitors": set(),
+    "get_monitor": {"monitor_id"},
+    "get_monitor_alarms": {"monitor_id", "start", "end", "max_gap_ms", "warmup_ticks"},
+    "find_alarms": set(),
+    "get_monitor_review": {"review_id", "summary"},
+}
 EXTRA = {
-    "designer": [
-        "get_component_template",
-        "write_component",
-        "replay_component",
-        "replay_graph",
-        "replay_graph_run",
-        "create_monitor_review",
-    ],
-    "reviewer": ["recommend_monitor_action"],
+    "designer": {
+        "get_component_template": set(),
+        "write_component": {"name", "source", "parent_id"},
+        "replay_component": {"component_id", "bindings"},
+        "get_graph_template": {"component_id", "bindings"},
+        "validate_graph": {"graph", "bindings", "dataset_id"},
+        "replay_graph": {"graph", "bindings", "max_stale_ms", "alarm_policy"},
+        "replay_graph_run": {"run_id", "graph"},
+        "create_monitor_review": {
+            "objective",
+            "constraints",
+            "protocol",
+            "cases",
+            "recommendation",
+            "selected_run_id",
+            "baseline_run_id",
+            "shadow_monitor_id",
+            "shadow_start",
+            "shadow_end",
+        },
+    },
+    "reviewer": {
+        "recommend_monitor_action": {
+            "review_id",
+            "expected_revision",
+            "action",
+            "note",
+        },
+    },
+}
+
+USAGE = """In Code Mode filter ALL_TOOLS by name before reading descriptions.
+With read_library, show only IDs and names first or target a known name or
+component_id. Print only the fields you need. Check isError and look for
+error in the JSON from content[0].text. For get_graph_run inspect result.passed
+and result.failure. Inspect each change before making another."""
+
+GUIDE = {
+    "designer": """Submit one write or replay at a time. For a single component,
+get_graph_template takes a component_id and one reading ID per input port.
+Before replaying a graph, call validate_graph with the graph and bindings.
+Require valid=true. After write_component check for build_state=built and
+read build_log if the build failed. Require passed=true on each replay.
+Inspect failure if it failed. Check coverage separately.
+create_monitor_review accepts up to 12 cases and 8 constraints. Choose 1 to 4
+ports per replay case and none for shadow cases. Limit each objective,
+protocol, constraint, finding and recommendation note to 1000 characters.""",
+    "reviewer": """Read the full review first. Use get_monitor_review with
+summary=true to recheck the revision. If it changed, reopen the full review.
+For recommend_monitor_action, pass the revision you reviewed as
+expected_revision. Limit note to 1000 characters.""",
 }
 
 
+def instructions(role):
+    task = (DIRECTIONS / (role.upper() + ".md")).read_text()
+    return f"{task}\n\n{USAGE}\n{GUIDE[role]}"
+
+
+def return_window():
+    if not (PATH / "evaluation.json").is_file():
+        raise ValueError("Complete the shadow evaluation before resuming the designer.")
+    proposal = json.loads((PATH / "proposal.json").read_text())
+    window = json.loads((PATH / "window.json").read_text())
+    start, end = (datetime.fromisoformat(window[key]) for key in ("start", "end"))
+    selected, baseline = (UUID(proposal[key]) for key in ("selected", "baseline"))
+    if selected == baseline or not start.tzinfo or not end.tzinfo or start >= end:
+        raise ValueError("Check the confirmed run IDs and shadow window.")
+    records = {
+        "selected_run_id": str(selected),
+        "baseline_run_id": str(baseline),
+        "monitor_id": str(UUID((PATH / "monitor").read_text().strip())),
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+    }
+    return (
+        "Code Mode state may be empty. Reopen both runs with get_graph_run and "
+        "the shadow with get_monitor and get_monitor_alarms for this window.\n"
+        + json.dumps(records)
+    )
+
+
 def tools(role):
-    return READ + EXTRA[role]
+    """The role's complete tool list and the arguments it needs to see."""
+    return READ | EXTRA[role]
 
 
 def command(role, *, offline=False, login=False, interactive=False):
@@ -88,7 +160,7 @@ def command(role, *, offline=False, login=False, interactive=False):
         "-c",
         "features.code_mode_host=true",
         "-c",
-        "mcp_servers.aberration.enabled_tools=" + json.dumps(tools(role)),
+        "mcp_servers.aberration.enabled_tools=" + json.dumps(list(tools(role))),
     ]
 
 
@@ -121,6 +193,9 @@ def offline_request(role, *, code_mode):
             "-c",
             Path(__file__).with_name("code_mode_probe.py").read_text(),
             mode,
+            *READ,
+            *EXTRA["designer"],
+            *EXTRA["reviewer"],
         ],
         stdout=subprocess.PIPE,
         text=True,
@@ -207,12 +282,19 @@ def inspect(role):
             "Unexpected client capabilities. Do not start a participant."
         )
 
+    for tool, fields in tools(role).items():
+        missing = fields.difference(data["fields"].get(tool, []))
+        if missing:
+            raise RuntimeError(
+                f"{role} cannot see {tool} arguments {', '.join(sorted(missing))}."
+            )
+
     probe = offline_request(role, code_mode=True)
-    expected = (
-        ["get_values", "replay_graph_run"] if role == "designer" else ["get_values"]
-    )
+    expected = ["get_values"]
+    if role == "designer":
+        expected.extend(["get_graph_template", "validate_graph", "replay_graph_run"])
     if probe["calls"] != expected or set(probe["nested"]) - allowed != {
-        "mcp__aberration__" + name for name in expected
+        "mcp__aberration__" + name for name in tools(role)
     }:
         raise RuntimeError("Unexpected tools available in Code Mode.")
     data["mock_calls"] = probe["calls"]
@@ -341,7 +423,7 @@ def main():
             parser.error("Choose designer or reviewer")
         login(args.role)
     elif args.step == "designer":
-        session("designer", (DIRECTIONS / "DESIGNER.md").read_text())
+        session("designer", instructions("designer"))
     elif args.step == "protocol":
         session(
             "designer",
@@ -351,19 +433,17 @@ def main():
     elif args.step == "shadow":
         shadow()
     elif args.step == "return-window":
-        window = json.loads((PATH / "window.json").read_text())
-        mid = (PATH / "monitor").read_text()
-        session("designer", json.dumps({"monitor_id": mid, **window}), resume=True)
+        session("designer", return_window(), resume=True)
     elif args.step == "reviewer":
         rid = str(UUID(input("Review ID: ").strip()))
         with account() as client:
             review = client.get_monitor_review(rid)
-            if review["shadow"]["monitor_id"] != (PATH / "monitor").read_text():
+            if review["shadow"]["monitor_id"] != (PATH / "monitor").read_text().strip():
                 raise ValueError("Wrong shadow monitor")
-        session(
-            "reviewer",
-            (DIRECTIONS / "REVIEWER.md").read_text().replace("REVIEW_ID", rid),
-        )
+        prompt = instructions("reviewer")
+        if "REVIEW_ID" not in prompt:
+            raise ValueError("Include REVIEW_ID in REVIEWER.md.")
+        session("reviewer", prompt.replace("REVIEW_ID", rid))
     elif args.step == "close":
         logout_errors = []
         try:

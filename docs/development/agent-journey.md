@@ -52,8 +52,10 @@ begin inside an incident to detect it. The limit is six seconds, with zero
 false episodes during verified normal time, at least 90% coverage and 45
 scored seconds. A short window with no completed incident needs more data.
 A pass on these gates cannot establish a daily alarm rate. The reviewer
-can still ask for more evidence. Run the independent checks with
-`uv run --project backend --all-packages --frozen python -m pytest -q dev/local/journey/test_fixture.py`.
+can still ask for more evidence. To check the fixture and launcher with
+synthetic data, run
+`uv run --project backend --all-packages --frozen python -m pytest -q dev/local/journey backend/tests/contracts/test_agent_trial.py`.
+These tests need no Docker installation, sign-in or running services.
 
 Read summary.md and report.json in the printed directory. Never share the
 state directory or the dotenv files. Inspect the record with
@@ -69,7 +71,8 @@ Run the trial on a separate project with private .env.trial, volumes and
 ports offset by ten. The default dashboard is on port 5184. Skip to sign-in
 if the fixture and image are already prepared. For a fresh installation,
 place DESIGNER.md and REVIEWER.md in ~/Downloads/aberration-local-journey.
-Keep evaluation instructions and setup credentials out of both prompts.
+Include the placeholder `REVIEW_ID` in REVIEWER.md. Keep evaluation
+instructions, expected results and setup credentials out of both prompts.
 
 ```sh
 LOCAL_MODEL_TRIAL=1 make local-init
@@ -93,13 +96,27 @@ After an upgrade, repeat the extraction and image build, then run
 configuration. The launcher enables the host on the command line for every
 participant session, including resumed sessions.
 
-The preflight checks the model, reasoning effort and exact role allowlist
-against the local Aberration MCP server. A second disposable client uses a
-dummy key, mock MCP server and mock model provider on the internal network.
-It calls `get_values` through Code Mode for both roles and `replay_graph_run`
-for the designer. It checks the arguments, returned results and tool names.
-Replay must be unavailable to the reviewer. Neither check contacts a model
-or creates a replay in Aberration.
+The launcher repeats the preflight before each session, including resumes.
+A disposable client uses the role's key for discovery against the local
+Aberration MCP server. A mock model provider checks what the client offers
+to the model. The launcher checks the configured model and reasoning effort,
+the exact list of Aberration tools and the top-level argument names needed
+by that role. A mismatch stops the session.
+
+A second disposable client uses a dummy key, a mock MCP server and a mock
+model provider on the internal network. It checks the full list of tools
+visible through Code Mode for each role and calls `get_values` for both.
+For the designer it also calls `get_graph_template`, `validate_graph` and
+`replay_graph_run`. The mock checks arguments and confirms that results
+return through Code Mode. Neither preflight contacts a model or runs a
+graph in Aberration.
+
+Both roles can read the library, telemetry, replays, monitors and reviews.
+Only the designer's client offers component writing, graph templates,
+validation, replay and review creation. The reviewer's only write is
+`recommend_monitor_action`. Both keys have the same proposal permissions
+on the server. The launcher restricts each client's tools. Neither participant
+can start a monitor or decide a review.
 
 Participant sessions use only http://core:8000/v1/mcp with a role-specific
 bearer token. The read-only image contains the CLI, Code Mode host,
@@ -116,7 +133,11 @@ stop and mark any such run assisted.
 1. Run `make agent-trial ARGS="login designer"`. Follow the device sign-in
    in your own browser. Keep the code private. No model API key is used.
    The following session commands use your signed-in ChatGPT allowance.
-2. Run `make agent-trial ARGS=designer`. It supplies only DESIGNER.md.
+2. Run `make agent-trial ARGS=designer`. The launcher adds tool usage
+   guidance to DESIGNER.md. It asks for targeted discovery, one change
+   at a time, graph validation before replay, and checks of build and
+   replay results and review limits. These are instructions to the model.
+   The launcher does not serialize or validate the model's calls.
    If asked about constraints, run `make agent-trial ARGS=protocol`.
 3. On a shadow request run `make agent-trial ARGS=shadow`. Enter the selected
    and baseline IDs and compare every printed field with the request.
@@ -124,11 +145,18 @@ stop and mark any such run assisted.
    The launcher requires original telemetry and a replay on the same frozen
    inputs. It reopens both runs, checks coverage, policy and the tested
    configuration, then starts only a shadow. Wait for the window to close.
-4. Run `make agent-trial ARGS=return-window`. This resumes the designer with
-   only the monitor ID and time bounds. Keep evaluation.json private.
+4. Run `make agent-trial ARGS=return-window`. This resumes the designer
+   with the selected and baseline run IDs from the confirmed proposal,
+   the shadow monitor ID and the window bounds. It asks the designer to
+   reopen the records because temporary Code Mode values may be gone.
+   Keep the expected behavior and evaluation.json private.
 5. Run `make agent-trial ARGS="login reviewer"` and sign in separately.
    Run `make agent-trial ARGS=reviewer` and enter only the review ID.
-   The new session receives REVIEWER.md with that substitution.
+   The new session receives REVIEWER.md with that substitution and short
+   guidance on tool use, the review revision and the note length limit.
+   It can check the revision with `get_monitor_review(summary=true)` and
+   reopen the full review if the revision changed.
+   The launcher sends no designer handoff or evaluation to the reviewer.
 6. Use `LOCAL_MODEL_TRIAL=1 make test-agent-journey ARGS="--review REVIEW_ID"`
    to inspect the review separately. For a member login, use the same prefix
    with `ARGS=--invite-operator` and open Mailpit on port 8036.

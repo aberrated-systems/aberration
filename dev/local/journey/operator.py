@@ -56,6 +56,7 @@ def check_stack():
         "replay_component",
         "import_dojo_history",
         "inject_dojo_faults",
+        "validate_graph",
         "replay_component_graph",
         "replay_graph_run",
         "get_graph_run",

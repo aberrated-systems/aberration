@@ -5,8 +5,51 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from uuid import uuid4
 
-READ = {"reading_id": "test-flow", "start": "2026-01-01T00:00:00Z"}
-REPLAY = {"run_id": str(uuid4())}
+CALLS = {
+    "get_values": {"reading_id": "test-reading", "start": "2026-01-01T00:00:00Z"},
+    "get_graph_template": {
+        "component_id": str(uuid4()),
+        "bindings": {"x": "test-reading"},
+    },
+    "validate_graph": {
+        "graph": {
+            "format": "aberration.graph/1",
+            "title": "Offline example",
+            "inputs": [
+                {
+                    "id": "x",
+                    "reading": {"source": "plant", "entity": "motor", "field": "load"},
+                }
+            ],
+            "nodes": [
+                {"id": "step", "component": "example@1", "digest": "sha256:" + "0" * 64}
+            ],
+            "wires": [{"from": "x", "to": "step.x"}],
+        },
+        "bindings": {"x": ["test-reading"]},
+    },
+    "replay_graph_run": {"run_id": str(uuid4())},
+}
+
+
+def discovery(body):
+    """Keep only the names and argument fields shown to the model."""
+    mcp = [
+        sub
+        for group in body["tools"]
+        if group.get("name") == "mcp__aberration"
+        for sub in group.get("tools", [])
+    ]
+    return {
+        "model": body["model"],
+        "reasoning": {"effort": body["reasoning"]["effort"]},
+        "tools": [t.get("name", t["type"]) for t in body["tools"]],
+        "mcp": [sub["name"] for sub in mcp],
+        "fields": {
+            sub["name"]: sorted((sub.get("parameters") or {}).get("properties") or {})
+            for sub in mcp
+        },
+    }
 
 
 def tool(name, args):
@@ -14,13 +57,17 @@ def tool(name, args):
         "name": name,
         "description": name,
         "annotations": {
-            "readOnlyHint": name == "get_values",
+            "readOnlyHint": name
+            in {"get_values", "get_graph_template", "validate_graph"},
             "destructiveHint": False,
             "openWorldHint": False,
         },
         "inputSchema": {
             "type": "object",
-            "properties": {k: {"type": "string"} for k in args},
+            "properties": {
+                k: {"type": "object" if isinstance(value, dict) else "string"}
+                for k, value in args.items()
+            },
             "required": list(args),
         },
     }
@@ -29,13 +76,16 @@ def tool(name, args):
 class Probe(HTTPServer):
     timeout = 20
 
-    def __init__(self, mode):
+    def __init__(self, mode, offered):
         super().__init__(("0.0.0.0", 8099), Handler)
         self.done = False
         self.discovery = mode == "discovery"
-        self.calls = {"get_values": READ}
-        if mode == "designer":
-            self.calls["replay_graph_run"] = REPLAY
+        self.offered = [
+            tool(name, CALLS.get(name, {})) for name in [*offered, "forbidden"]
+        ]
+        self.calls = (
+            CALLS if mode == "designer" else {"get_values": CALLS["get_values"]}
+        )
         self.receipts = {k: uuid4().hex for k in self.calls}
         self.received = []
 
@@ -83,13 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                 "serverInfo": {"name": "offline", "version": "1"},
             }
         elif method == "tools/list":
-            result = {
-                "tools": [
-                    tool("get_values", READ),
-                    tool("replay_graph_run", REPLAY),
-                    tool("forbidden", {}),
-                ]
-            }
+            result = {"tools": self.server.offered}
         elif method == "tools/call":
             params = body["params"]
             name = params["name"]
@@ -110,21 +154,12 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def model(self, body):
-        names = [t.get("name", t["type"]) for t in body["tools"]]
         if self.server.discovery:
-            self.server.complete(
-                {
-                    "model": body["model"],
-                    "reasoning": body["reasoning"],
-                    "tools": names,
-                    "mcp": [
-                        sub["name"] for t in body["tools"] for sub in t.get("tools", [])
-                    ],
-                }
-            )
+            self.server.complete(discovery(body))
             self.send_error(400, "End of local tool inspection")
             return
 
+        names = [t.get("name", t["type"]) for t in body["tools"]]
         outputs = [
             i["output"] for i in body["input"] if i["type"] == "custom_tool_call_output"
         ]
@@ -201,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    with Probe(sys.argv[1]) as server:
+    with Probe(sys.argv[1], sys.argv[2:]) as server:
         print("ready", flush=True)
         while not server.done:
             server.handle_request()
