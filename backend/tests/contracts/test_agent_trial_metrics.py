@@ -251,3 +251,104 @@ def test_read_failure_hides_the_underlying_error(monkeypatch):
     with pytest.raises(SystemExit) as failure:
         main()
     assert PRIVATE not in str(failure.value)
+
+
+def test_code_mode_retains_tracking_across_yield_wait_and_turn_abort():
+    def start(identifier):
+        return event(
+            "response_item",
+            type="custom_tool_call",
+            name="exec",
+            call_id=identifier,
+            input=PRIVATE,
+        )
+
+    def end(identifier, output):
+        return event(
+            "response_item",
+            type="custom_tool_call_output",
+            call_id=identifier,
+            output=output,
+        )
+
+    def wait_call(identifier, cell_id):
+        return event(
+            "response_item",
+            type="function_call",
+            name="wait",
+            call_id=identifier,
+            arguments=json.dumps({"cell_id": cell_id}),
+        )
+
+    def wait_out(identifier, output):
+        return event(
+            "response_item",
+            type="function_call_output",
+            call_id=identifier,
+            output=output,
+        )
+
+    # Yielded script performs one write before yield and one after, then fails on wait.
+    no_hint_write = event(
+        "event_msg",
+        type="item_completed",
+        item={
+            "type": "McpToolCall",
+            "server": "aberration",
+            "tool": "replay_graph_run",
+            "status": "completed",
+            "result": {"isError": False, "content": []},
+        },
+    )
+    report = summarize(
+        [
+            start("aborted"),
+            event("event_msg", type="turn_aborted"),
+            start("yielded"),
+            call("write_component", {"build_state": "built"}),
+            end("yielded", "Script running with cell ID 7\npartial"),
+            no_hint_write,
+            wait_call("w1", 7),
+            wait_out("w1", "Script running with cell ID 7"),
+            wait_call("w2", 7),
+            wait_out(
+                "w2",
+                [
+                    {"type": "metadata"},
+                    {"type": "input_text", "text": "Script failed\n" + PRIVATE},
+                ],
+            ),
+        ]
+    )
+    assert report["code_mode"] == {
+        "execs": 2,
+        "script_failures": 1,
+        "host_disabled": 0,
+        "multiple_mutations": 1,
+    }
+    assert PRIVATE not in json.dumps(report)
+
+
+def test_null_cached_input_tokens_is_treated_as_zero():
+    report = summarize(
+        [
+            event(
+                "token_usage_record",
+                response_id="r-null-cache",
+                usage={
+                    "input_tokens": 20,
+                    "cached_input_tokens": None,
+                    "output_tokens": 5,
+                },
+            )
+        ]
+    )
+    assert report["invalid_usage_records"] == 0
+    assert report["tokens"] == {
+        "responses": 1,
+        "input_tokens": 20,
+        "cached_input_tokens": 0,
+        "uncached_input_tokens": 20,
+        "output_tokens": 5,
+        "total_tokens": 25,
+    }

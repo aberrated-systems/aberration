@@ -34,6 +34,14 @@ TOOLS = REPLAYS | {
 }
 
 
+MUTATING = REPLAYS | {
+    "write_component",
+    "create_monitor_review",
+    "recommend_monitor_action",
+}
+YIELD_PREFIX = "Script running with cell ID "
+
+
 def object_from(value):
     try:
         data = json.loads(value)
@@ -63,11 +71,38 @@ def answers(result):
                 yield object_from(part.get("text")) or {}
 
 
+def _output_status(output):
+    if isinstance(output, str):
+        return output.partition("\n")[0].strip()
+    if isinstance(output, list):
+        for part in output:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                line = part["text"].partition("\n")[0].strip()
+                if line:
+                    return line
+    return ""
+
+
+def _wait_cell_id(payload):
+    raw = payload.get("arguments")
+    if raw is None:
+        raw = payload.get("input")
+    data = object_from(raw) if isinstance(raw, str) else raw
+    if not isinstance(data, dict):
+        return None
+    cell = data.get("cell_id")
+    if isinstance(cell, bool) or cell is None:
+        return None
+    text = str(cell).strip()
+    return text or None
+
+
 class Session:
     def __init__(self):
         self.arguments = set()
         self.responses = set()
-        self.active = {}
+        self.running = {}
+        self.waits = {}
         self.report = {
             "mcp": call_counts(),
             "by_tool": defaultdict(call_counts),
@@ -98,7 +133,8 @@ class Session:
         if key in self.responses:
             return
         inputs = usage.get("input_tokens")
-        cached = usage.get("cached_input_tokens", 0)
+        cached = usage.get("cached_input_tokens")
+        cached = 0 if cached is None else cached
         outputs = usage.get("output_tokens")
         if (
             not all(
@@ -118,23 +154,51 @@ class Session:
             total_tokens=inputs + outputs,
         )
 
+    def _finish_script(self, script_key, status):
+        counts = self.report["code_mode"]
+        counts["multiple_mutations"] += self.running.pop(script_key) > 1
+        counts["script_failures"] += status.startswith("Script failed")
+        counts["host_disabled"] += "code-mode host is disabled" in status
+
+    def _clear_unclosed_execs(self):
+        counts = self.report["code_mode"]
+        for key in [k for k in self.running if k[0] == "call"]:
+            counts["multiple_mutations"] += self.running.pop(key) > 1
+
     def code_mode(self, payload):
         key = payload.get("call_id")
         if not isinstance(key, str) or not key:
             return
-        counts = self.report["code_mode"]
-        if payload.get("type") == "custom_tool_call" and payload.get("name") == "exec":
-            self.active[key] = 0
-            counts["execs"] += 1
-        elif payload.get("type") == "custom_tool_call_output" and key in self.active:
-            counts["multiple_mutations"] += self.active.pop(key) > 1
-            output = payload.get("output")
-            if isinstance(output, list) and output and isinstance(output[0], dict):
-                output = output[0].get("text")
-            if isinstance(output, str):
-                status = output.partition("\n")[0].strip()
-                counts["script_failures"] += status == "Script failed"
-                counts["host_disabled"] += status == "code-mode host is disabled"
+        kind = payload.get("type")
+        name = payload.get("name")
+        if kind == "custom_tool_call" and name == "exec":
+            self.running[("call", key)] = 0
+            self.report["code_mode"]["execs"] += 1
+            return
+        if kind in {"function_call", "custom_tool_call"} and name == "wait":
+            cell_id = _wait_cell_id(payload)
+            if cell_id is not None:
+                self.waits[key] = cell_id
+            return
+        if kind == "custom_tool_call_output" and ("call", key) in self.running:
+            status = _output_status(payload.get("output"))
+            if status.startswith(YIELD_PREFIX):
+                cell_id = status.removeprefix(YIELD_PREFIX).strip().rstrip(".")
+                if cell_id:
+                    self.running[("cell", cell_id)] = self.running.pop(("call", key))
+                    return
+            self._finish_script(("call", key), status)
+            return
+        if (
+            kind in {"function_call_output", "custom_tool_call_output"}
+            and key in self.waits
+        ):
+            cell_id = self.waits.pop(key)
+            status = _output_status(payload.get("output"))
+            if status.startswith(YIELD_PREFIX):
+                return
+            if ("cell", cell_id) in self.running:
+                self._finish_script(("cell", cell_id), status)
 
     def repeated(self, tool, args):
         if not isinstance(args, dict):
@@ -153,8 +217,10 @@ class Session:
         ):
             self.report["unrecognized_mcp_calls"] += 1
             return
-        if len(self.active) == 1 and item.get("readOnlyHint") is False:
-            self.active[next(iter(self.active))] += 1
+        hint = item.get("readOnlyHint")
+        mutates = (hint is False) if isinstance(hint, bool) else (name in MUTATING)
+        if len(self.running) == 1 and mutates:
+            self.running[next(iter(self.running))] += 1
         result = item.get("result")
         if not isinstance(result, dict):
             result = {}
@@ -204,10 +270,14 @@ class Session:
             self.usage(payload)
         elif kind == "response_item":
             self.code_mode(payload)
-        elif kind == "event_msg" and payload.get("type") == "item_completed":
-            item = payload.get("item")
-            if isinstance(item, dict) and item.get("type") == "McpToolCall":
-                self.call(item)
+        elif kind == "event_msg":
+            msg_type = payload.get("type")
+            if msg_type == "item_completed":
+                item = payload.get("item")
+                if isinstance(item, dict) and item.get("type") == "McpToolCall":
+                    self.call(item)
+            elif msg_type in {"turn_aborted", "task_complete"}:
+                self._clear_unclosed_execs()
 
 
 def summarize(lines):
@@ -221,6 +291,9 @@ def summarize(lines):
             session.report["malformed_lines"] += 1
         else:
             session.add(event)
+    for mutations in session.running.values():
+        session.report["code_mode"]["multiple_mutations"] += mutations > 1
+    session.running.clear()
     return session.report
 
 
