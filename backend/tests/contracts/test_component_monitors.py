@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 from off_key_core.db.base import Base
 from off_key_core.db.components import ComponentPromotion, LibraryComponent
-from off_key_core.db.models import Agent, MonitorEventRecord
+from off_key_core.db.models import Agent
 from off_key_core.schemas.components import ComponentGraphMonitorCreate
 from off_key_domain.errors import ValidationError
 from off_key_domain.services.components.monitors import start_component_graph_monitor
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from tests.contracts.composer import RELEASE_LIBRARY, composer_digest
@@ -52,22 +52,9 @@ def _graph(name: str, digest: str) -> dict:
 class _AsyncSessionAdapter:
     def __init__(self, sync_session):
         self._sync = sync_session
-        self.added: list[object] = []
-
-    def add(self, obj):
-        self.added.append(obj)
-        if isinstance(obj, MonitorEventRecord) and obj.id is None:
-            obj.id = len(self.added)
-        self._sync.add(obj)
 
     async def execute(self, stmt):
         return self._sync.execute(stmt)
-
-    async def scalar(self, stmt):
-        return self._sync.scalar(stmt)
-
-    async def commit(self):
-        self._sync.commit()
 
 
 def _sqlite_session():
@@ -77,7 +64,6 @@ def _sqlite_session():
         tables=[
             LibraryComponent.__table__,
             ComponentPromotion.__table__,
-            MonitorEventRecord.__table__,
         ],
     )
     sync_factory = sessionmaker(engine, expire_on_commit=False)
@@ -222,16 +208,20 @@ async def test_start_component_graph_monitor_enforces_stage_and_starts_shadow(
                 max_stale_ms=5000,
                 shadow=True,
             )
+            caller = Agent(id=7, name="Designer", key_hash="h", starts="shadow")
             started = await start_component_graph_monitor(
                 session,
                 shadow_req,
+                caller=caller,
                 orchestrator=orchestrator,
                 fallback_dir=tmp_path,
             )
             assert started.monitor_id == "mon-cg-1"
             assert started.shadow is True
             assert started.reading_ids == ["reading-temp-1"]
-            called_cfg = orchestrator.create_radar_service.await_args.args[0]
+            call = orchestrator.create_radar_service.await_args
+            assert call.kwargs["caller"] is caller
+            called_cfg = call.args[0]
             assert called_cfg.component_graph is not None
             assert called_cfg.component_graph.input_lanes == {"temp": ["temperature"]}
             assert called_cfg.component_graph.max_stale_ms == 5000
@@ -339,68 +329,6 @@ async def test_live_monitor_rejects_shadow_only_review_and_accepts_live_review(
             )
             assert started.monitor_id == "mon-cg-live"
             assert started.shadow is False
-    finally:
-        engine.dispose()
-
-
-async def test_start_component_graph_monitor_records_caller_history(
-    tmp_path: Path, monkeypatch
-):
-    payload = b"\x00asm\x01\x00\x00\x00hist"
-    digest = _digest(payload)
-    engine, sync_factory, session_ctx = _sqlite_session()
-    monkeypatch.setattr(
-        "off_key_domain.services.components.monitors.read_collection_runtime",
-        AsyncMock(return_value=_fake_runtime()),
-    )
-    orchestrator = SimpleNamespace(
-        create_radar_service=AsyncMock(
-            return_value=SimpleNamespace(id="mon-cg-hist", operational_stage="starting")
-        )
-    )
-    caller = Agent(id=7, name="Designer", key_hash="h", starts="shadow")
-    try:
-        with sync_factory() as sync_session:
-            sync_session.add(
-                LibraryComponent(
-                    id="comp-hist-1",
-                    name="zscore-rule",
-                    version=1,
-                    source="// rust",
-                    written_by="agent",
-                    author_name="Designer",
-                    stage="tested",
-                    build_state="built",
-                    wasm=payload,
-                    wasm_digest=digest,
-                )
-            )
-            sync_session.commit()
-
-        async with session_ctx() as session:
-            req = ComponentGraphMonitorCreate(
-                display_name="Oven Spike Shadow",
-                graph=_graph("zscore-rule", digest),
-                bindings={"temp": ["reading-temp-1"]},
-                shadow=True,
-            )
-            await start_component_graph_monitor(
-                session,
-                req,
-                caller=caller,
-                orchestrator=orchestrator,
-                fallback_dir=tmp_path,
-            )
-
-        with sync_factory() as sync_session:
-            rows = list(sync_session.scalars(select(MonitorEventRecord)))
-            assert len(rows) == 1
-            assert rows[0].service_id == "mon-cg-hist"
-            assert rows[0].event == "started"
-            assert rows[0].author == "Designer"
-            assert rows[0].author_kind == "agent"
-            assert rows[0].agent_id == 7
-            assert rows[0].shadow is True
     finally:
         engine.dispose()
 

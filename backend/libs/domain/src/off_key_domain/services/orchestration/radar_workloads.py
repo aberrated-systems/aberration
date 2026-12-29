@@ -2,22 +2,23 @@
 
 A workload is a row of ``radar_workloads``. Creating one asks the pool to run
 it; a pool replica claims it with a lease and runs it as a child process. No
-TACTIC or API process reaches Docker. Each call here runs in a short
-transaction of its own, so it never holds a caller's transaction open while it
-waits for the pool.
+TACTIC or API process reaches Docker. The manager uses short transactions of
+its own so it never holds a caller's transaction open while waiting for the pool.
 """
 
 import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from off_key_core.db.base import get_async_session_local
+from off_key_core.db.models import MonitoringService
 from off_key_core.db.workloads import WORKLOAD_DONE, RadarWorkload
 from off_key_core.schemas.radar_launch import MonitorLaunch
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config.config import get_tactic_settings
 from .radar_launch import build_radar_workload_labels
@@ -74,6 +75,59 @@ def observed_state(row: RadarWorkload) -> str:
     ):
         return "pending"
     return row.state
+
+
+async def abort_unconfirmed_restart(
+    session: AsyncSession, service: MonitoringService
+) -> Literal["restarted", "stopping", "stopped"]:
+    """Resolve a release restart in the transaction holding the monitor lock.
+
+    Lock the pool row too so a pending child cannot be claimed during abort.
+    A running child must acknowledge the stop before its readings are free.
+    """
+    identity = (
+        RadarWorkload.id == service.workload_id
+        if service.workload_id
+        else RadarWorkload.name == radar_workload_name(service.id)
+    )
+    row = await session.scalar(
+        select(RadarWorkload)
+        .where(identity)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        return "stopped"
+    if workload_labels(row).get("radar_service_id") != service.id:
+        raise ValueError("Cannot stop a RADAR workload with a different owner")
+    if (
+        service.workload_id is not None
+        and service.desired_state == "running"
+        and service.stop_requested_at is None
+        and service.operational_stage != "failed"
+        and row.desired == "run"
+        and row.state not in WORKLOAD_DONE
+    ):
+        return "restarted"
+    if row.state == RUNNING:
+        if service.workload_id is None:
+            service.workload_id = row.id
+        row.desired = "stop"
+        return "stopping"
+    await session.delete(row)
+    return "stopped"
+
+
+class WorkloadEnded(RuntimeError):
+    """The pool confirmed an early exit, so the controller can track the row."""
+
+    def __init__(self, workload: Workload):
+        self.workload_id = workload.id
+        detail = workload.detail or f"exit code {workload.exit_code}"
+        super().__init__(
+            f"RADAR workload {workload.id} failed during startup "
+            f"(state={workload.state}): {detail}"
+        )
 
 
 class RadarWorkloadManager:
@@ -169,6 +223,16 @@ class RadarWorkloadManager:
                 raise RuntimeError(f"RADAR workload {name} vanished after creation")
             return Workload.of(row)
 
+    async def check_started(self, workload_id: str) -> None:
+        """Fail when a workload vanished or the pool confirmed it ended."""
+        current = await self.get(workload_id)
+        if current is None:
+            raise RuntimeError(
+                f"RADAR workload {workload_id} disappeared during startup"
+            )
+        if current.state in WORKLOAD_DONE:
+            raise WorkloadEnded(current)
+
     async def validate_started(self, workload: Workload) -> None:
         """Fail when a new workload ends before it could run.
 
@@ -178,17 +242,7 @@ class RadarWorkloadManager:
         grace_seconds = get_tactic_settings().config.radar_startup_grace_seconds
         if grace_seconds > 0:
             await asyncio.sleep(grace_seconds)
-        current = await self.get(workload.id)
-        if current is None:
-            raise RuntimeError(
-                f"RADAR workload {workload.id} disappeared during startup"
-            )
-        if current.state in WORKLOAD_DONE:
-            detail = current.detail or f"exit code {current.exit_code}"
-            raise RuntimeError(
-                f"RADAR workload {workload.id} failed during startup "
-                f"(state={current.state}): {detail}"
-            )
+        await self.check_started(workload.id)
 
     async def remove_intent(self, service_id: str, workload_id: str | None) -> bool:
         """Remove an attached workload and any unknown outcome at its name."""

@@ -1,18 +1,33 @@
 """Recover persisted RADAR creation intent after request/process interruption."""
 
 import asyncio
-from datetime import UTC, datetime
-from typing import Any, cast
 
 from off_key_core.config.logs import logger
 from off_key_core.db.models import MonitoringService
 from off_key_core.schemas.radar import RadarOperationalStatus, RadarStartConfig
-from sqlalchemy import CursorResult, select, update
+from off_key_core.schemas.radar_launch import MonitorLaunch
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .monitor_intent import meant_to_run
 from .radar_launch import build_monitor_launch
-from .radar_workloads import RadarWorkloadManager
-from .workload_identity import workload_labels
+from .radar_workloads import RadarWorkloadManager, WorkloadEnded
+from .workload_identity import has_labels, radar_identity_labels, workload_labels
+
+
+def _saved_launch(service: MonitoringService) -> MonitorLaunch:
+    launch = build_monitor_launch(
+        service_id=service.id,
+        lifecycle_version=service.lifecycle_version,
+        collection_fingerprint=service.collection_fingerprint or "",
+        config=RadarStartConfig.model_validate(service.launch_config),
+        validate_params=False,
+    )
+    if launch.fingerprint() != service.config_fingerprint:
+        raise RuntimeError(
+            "Pending RADAR configuration differs from this runtime; stop and restart it"
+        )
+    return launch
 
 
 class RadarLifecycleController:
@@ -21,101 +36,135 @@ class RadarLifecycleController:
         self.workloads = workloads
 
     async def complete_creation(self, service_id: str) -> MonitoringService:
-        try:
-            return await self._complete_creation(service_id)
-        except Exception as error:
-            await self.session.rollback()
-            # A failed remote operation retains its input claim and recoverable
-            # generation, but must be visible to operators as a failed launch.
-            status = RadarOperationalStatus(
-                stage="failed",
-                detail="Creation needs recovery; retry start or stop this monitor.",
-                error=type(error).__name__,
-                updated_at=datetime.now(UTC),
-                is_stale=True,
-            )
-            await self.session.execute(
-                update(MonitoringService)
-                .where(
-                    MonitoringService.id == service_id,
-                    MonitoringService.desired_state == "running",
-                    MonitoringService.workload_id.is_(None),
-                    MonitoringService.stop_requested_at.is_(None),
-                )
-                .values(
-                    operational_stage="failed",
-                    operational_status=status.model_dump(
-                        mode="json", exclude_none=True
-                    ),
-                    operational_updated_at=status.updated_at,
-                )
-            )
-            await self.session.commit()
-            raise
-
-    async def _complete_creation(self, service_id: str) -> MonitoringService:
-        """Adopt one generation; never discard an unknown create outcome."""
+        """Adopt one generation, keeping unconfirmed starts eligible for admission."""
         service = await self.session.get(
             MonitoringService, service_id, populate_existing=True
         )
         if (
             service is None
             or service.desired_state != "running"
-            or service.stop_requested_at
+            or service.stop_requested_at is not None
         ):
             await self.session.rollback()
             raise RuntimeError("RADAR monitor no longer requests a running workload")
         if service.workload_id:
+            workload_id = service.workload_id
+            failed = service.operational_stage == "failed"
             await self.session.commit()
+            await self.workloads.check_started(workload_id)
+            if failed:
+                raise RuntimeError("RADAR monitor failed; stop and restart it")
             return service
-        version = service.lifecycle_version
-        launch = build_monitor_launch(
-            service_id=service.id,
-            lifecycle_version=version,
-            collection_fingerprint=service.collection_fingerprint or "",
-            config=RadarStartConfig.model_validate(service.launch_config),
-            validate_params=False,
-        )
-        if launch.fingerprint() != service.config_fingerprint:
-            await self.session.rollback()
-            raise RuntimeError(
-                "Pending RADAR configuration differs from this runtime; "
-                "stop and restart it"
+        failed = service.operational_stage == "failed"
+        try:
+            launch = _saved_launch(service)
+        except (ValueError, RuntimeError) as error:
+            await self._report_launch_problem(
+                service_id,
+                service.lifecycle_version,
+                RadarOperationalStatus(
+                    stage="failed",
+                    detail="Invalid configuration. Stop and restart this monitor.",
+                    error=type(error).__name__,
+                ),
             )
+            raise
         await self.session.commit()
 
-        workload = await self.workloads.ensure(launch)
-        await self.workloads.validate_started(workload)
-        attach = (
+        try:
+            if failed:
+                workload = await self.workloads.find(service_id)
+                if workload is None:
+                    raise RuntimeError("RADAR monitor failed; stop and restart it")
+                if not has_labels(workload, radar_identity_labels(launch)):
+                    raise RuntimeError(
+                        "Existing RADAR workload does not match its persisted intent"
+                    )
+                await self.workloads.check_started(workload.id)
+            else:
+                workload = await self.workloads.ensure(launch)
+                await self.workloads.validate_started(workload)
+        except WorkloadEnded as error:
+            await self._attach(launch, error.workload_id, ended=True)
+            raise
+        except Exception as error:
+            await self._report_launch_problem(
+                service_id,
+                launch.lifecycle_version,
+                RadarOperationalStatus(
+                    stage="starting",
+                    detail="Could not confirm startup. Retrying automatically.",
+                    error=type(error).__name__,
+                    is_stale=True,
+                ),
+            )
+            raise
+        return await self._attach(launch, workload.id)
+
+    async def _report_launch_problem(
+        self, service_id: str, version: int, status: RadarOperationalStatus
+    ) -> None:
+        """A launch error is neither a heartbeat nor a replacement for one."""
+        await self.session.execute(
             update(MonitoringService)
             .where(
                 MonitoringService.id == service_id,
                 MonitoringService.lifecycle_version == version,
-                MonitoringService.desired_state == "running",
-                MonitoringService.stop_requested_at.is_(None),
+                meant_to_run(),
                 MonitoringService.workload_id.is_(None),
+                MonitoringService.operational_updated_at.is_(None),
+                MonitoringService.operational_stage != "failed",
             )
-            .values(workload_id=workload.id)
+            .values(
+                operational_stage=status.stage,
+                operational_status=status.model_dump(mode="json", exclude_none=True),
+            )
         )
-        result = cast(CursorResult[Any], await self.session.execute(attach))
         await self.session.commit()
+
+    async def _attach(
+        self, launch: MonitorLaunch, workload_id: str, *, ended: bool = False
+    ) -> MonitoringService:
+        """Attach even a known exit so reconciliation can finish its stop."""
         service = await self.session.get(
-            MonitoringService, service_id, populate_existing=True
+            MonitoringService,
+            launch.service_id,
+            with_for_update=True,
+            populate_existing=True,
         )
-        owns_workload = service is not None and (
-            service.desired_state == "running"
-            and service.lifecycle_version == version
-            and service.stop_requested_at is None
-            and service.workload_id == workload.id
-        )
+        if (
+            service is None
+            or service.lifecycle_version != launch.lifecycle_version
+            or service.desired_state != "running"
+            or service.stop_requested_at is not None
+            or service.workload_id not in (None, workload_id)
+        ):
+            await self.session.rollback()
+            await self.workloads.remove(workload_id)
+            raise RuntimeError("RADAR monitor changed while its workload was starting")
+
+        if service.workload_id is None:
+            service.workload_id = workload_id
+            if (
+                service.operational_updated_at is None
+                and service.operational_stage == "starting"
+                and (ended or (service.operational_status or {}).get("error"))
+            ):
+                status = (
+                    RadarOperationalStatus(
+                        stage="failed", detail="The worker exited during startup."
+                    )
+                    if ended
+                    else RadarOperationalStatus()
+                )
+                service.operational_stage = status.stage
+                service.operational_status = status.model_dump(
+                    mode="json", exclude_none=True
+                )
+        failed = not ended and service.operational_stage == "failed"
         await self.session.commit()
-        if not owns_workload:
-            await self.workloads.remove_intent(service_id, workload.id)
-            raise RuntimeError(
-                "RADAR monitor was stopped while its workload was starting"
-            )
-        if result.rowcount not in (0, 1):
-            raise RuntimeError("Unexpected RADAR workload attachment result")
+        if failed:
+            raise RuntimeError("RADAR monitor failed; stop and restart it")
         return service
 
     async def recover_pending(self) -> None:
@@ -124,8 +173,7 @@ class RadarLifecycleController:
             (
                 await self.session.scalars(
                     select(MonitoringService.id).where(
-                        MonitoringService.desired_state == "running",
-                        MonitoringService.stop_requested_at.is_(None),
+                        meant_to_run(),
                         MonitoringService.workload_id.is_(None),
                         MonitoringService.config_fingerprint.is_not(None),
                     )

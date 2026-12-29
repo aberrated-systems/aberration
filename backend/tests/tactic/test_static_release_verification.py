@@ -225,3 +225,233 @@ async def test_verify_monitor_rejects_runtime_degraded_monitor(operational_statu
     )
     with pytest.raises(ValueError):
         await deployment.verify_monitor(session, "cg-monitor")
+
+
+@pytest.mark.asyncio
+async def test_abort_stops_unrestarted_monitor_that_failed_during_resume(monkeypatch):
+    from off_key_domain.services.orchestration import monitor_intent
+
+    monkeypatch.setattr(deployment, "lock_collection_configuration", AsyncMock())
+    monkeypatch.setattr(deployment, "lock_execution_records", AsyncMock())
+    stopped_runs = AsyncMock()
+    monkeypatch.setattr(monitor_intent, "complete_stopped_runs", stopped_runs)
+    operation = SimpleNamespace(
+        revision="a" * 40,
+        phase="stopped",
+        updated_at=datetime.now(UTC),
+        monitors=[
+            {
+                "service_id": "failed-resume",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "failed-resume"},
+            },
+            {
+                "service_id": "run-failed-resume",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "run-failed-resume"},
+            },
+            {
+                "service_id": "starting-resume",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "starting-resume"},
+            },
+            {
+                "service_id": "already-restarted",
+                "stopped": True,
+                "restarted": True,
+                "config": {"service_name": "already-restarted"},
+            },
+        ],
+    )
+    services = {
+        "failed-resume": SimpleNamespace(
+            id="failed-resume",
+            workload_id="w-failed",
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            stop_reason=None,
+            operational_stage="failed",
+            operational_status={"stage": "failed"},
+            operational_updated_at=None,
+        ),
+        "run-failed-resume": SimpleNamespace(
+            id="run-failed-resume",
+            workload_id="w-run-failed",
+            desired_state="stopped",
+            lifecycle_version=3,
+            stop_requested_at=datetime.now(UTC),
+            stop_reason="run_failed",
+            operational_stage="failed",
+            operational_status={
+                "stage": "failed",
+                "error": "ValueError: bad model",
+            },
+            operational_updated_at=datetime.now(UTC),
+        ),
+        "starting-resume": SimpleNamespace(
+            id="starting-resume",
+            workload_id="w-starting",
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            stop_reason=None,
+            operational_stage="starting",
+            operational_status={"stage": "starting"},
+            operational_updated_at=None,
+        ),
+        "already-restarted": SimpleNamespace(
+            id="already-restarted",
+            workload_id="w-restarted",
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            stop_reason=None,
+            operational_stage="failed",
+            operational_status={"stage": "failed"},
+            operational_updated_at=None,
+        ),
+    }
+    failed = SimpleNamespace(
+        id="w-failed",
+        state="failed",
+        desired="run",
+        labels={"radar_service_id": "failed-resume"},
+    )
+    starting = SimpleNamespace(
+        id="w-starting",
+        state="pending",
+        desired="run",
+        labels={"radar_service_id": "starting-resume"},
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[failed, None, starting]),
+        delete=AsyncMock(),
+        flush=AsyncMock(),
+        get=AsyncMock(
+            side_effect=lambda model, key, **_kwargs: (
+                operation
+                if model is deployment.DeploymentMaintenance
+                else services[key]
+            )
+        ),
+        commit=AsyncMock(),
+    )
+
+    result = await deployment.abort(session, "a" * 40)
+
+    assert result == {
+        "phase": "complete",
+        "aborted": True,
+        "aborted_phase": "stopped",
+        "restarted": ["starting-resume", "already-restarted"],
+        "not_restarted": ["failed-resume", "run-failed-resume"],
+    }
+    assert services["failed-resume"].desired_state == "stopped"
+    session.delete.assert_awaited_once_with(failed)
+    assert (
+        services["failed-resume"].operational_status["detail"]
+        == deployment.RELEASE_ABORTED_DETAIL
+    )
+    assert (
+        services["run-failed-resume"].operational_status["detail"]
+        == monitor_intent.STOP_DETAILS["run_failed"]
+    )
+    assert (
+        services["run-failed-resume"].operational_status["error"]
+        == "ValueError: bad model"
+    )
+    assert [call.args[1] for call in stopped_runs.await_args_list] == [
+        ["failed-resume"],
+        ["run-failed-resume"],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_abort_attaches_unattached_running_workload_and_keeps_stop_intent(
+    monkeypatch,
+):
+    monkeypatch.setattr(deployment, "lock_collection_configuration", AsyncMock())
+    monkeypatch.setattr(deployment, "lock_execution_records", AsyncMock())
+    original_stop = datetime(2026, 1, 1, tzinfo=UTC)
+    operation = SimpleNamespace(
+        revision="b" * 40,
+        phase="stopped",
+        updated_at=datetime.now(UTC),
+        monitors=[
+            {
+                "service_id": "unattached-running",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "unattached-running"},
+            },
+            {
+                "service_id": "already-stopping",
+                "stopped": True,
+                "restarted": False,
+                "config": {"service_name": "already-stopping"},
+            },
+        ],
+    )
+    services = {
+        "unattached-running": SimpleNamespace(
+            id="unattached-running",
+            workload_id=None,
+            desired_state="running",
+            lifecycle_version=2,
+            stop_requested_at=None,
+            stop_reason=None,
+            operational_stage="operational",
+            operational_status={"stage": "operational"},
+            operational_updated_at=datetime.now(UTC),
+        ),
+        "already-stopping": SimpleNamespace(
+            id="already-stopping",
+            workload_id="w-stopping",
+            desired_state="stopped",
+            lifecycle_version=4,
+            stop_requested_at=original_stop,
+            stop_reason="run_failed",
+            operational_stage="operational",
+            operational_status={"stage": "operational"},
+            operational_updated_at=datetime.now(UTC),
+        ),
+    }
+    running_a = SimpleNamespace(
+        id="w-running-a",
+        state="running",
+        desired="run",
+        labels={"radar_service_id": "unattached-running"},
+    )
+    running_b = SimpleNamespace(
+        id="w-stopping",
+        state="running",
+        desired="run",
+        labels={"radar_service_id": "already-stopping"},
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[running_a, running_b]),
+        delete=AsyncMock(),
+        flush=AsyncMock(),
+        get=AsyncMock(
+            side_effect=lambda model, key, **_kwargs: (
+                operation
+                if model is deployment.DeploymentMaintenance
+                else services[key]
+            )
+        ),
+        commit=AsyncMock(),
+    )
+
+    result = await deployment.abort(session, "b" * 40)
+
+    assert result["not_restarted"] == ["unattached-running", "already-stopping"]
+    assert services["unattached-running"].workload_id == "w-running-a"
+    assert running_a.desired == "stop"
+    assert running_b.desired == "stop"
+    assert services["already-stopping"].stop_requested_at == original_stop
+    assert services["already-stopping"].lifecycle_version == 4
+    assert services["already-stopping"].stop_reason == "run_failed"
