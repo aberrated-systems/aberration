@@ -176,7 +176,12 @@ class ConversationService:
         return await self.read(member, conversation.id)
 
     async def read(
-        self, caller: User | Agent, conversation_id: str, after: int | None = None
+        self,
+        caller: User | Agent,
+        conversation_id: str,
+        after: int | None = None,
+        *,
+        may_use_dojo: bool | None = None,
     ) -> ConversationView:
         conversation, agent = await self._open(caller, conversation_id)
         query = select(DesignMessage).where(
@@ -186,39 +191,62 @@ class ConversationService:
             query = query.where(DesignMessage.id > after)
         messages = await self.session.scalars(query.order_by(DesignMessage.id))
         views = [MessageView.model_validate(item) for item in messages]
-        await self._filter_graph_scores(caller, views)
+        allowed_dojo = (
+            isinstance(caller, Agent) or Permission.use_dojo in caller.permissions
+            if may_use_dojo is None
+            else may_use_dojo
+        )
+        await self._filter_graph_scores(caller, views, may_use_dojo=allowed_dojo)
         return ConversationView(
             **self._summary(conversation, agent).model_dump(),
             messages=views,
         )
 
+    @staticmethod
+    def _replay_dataset_id(replay: dict[str, Any]) -> str | None:
+        dataset_id = replay.get("dataset_id")
+        if isinstance(dataset_id, str):
+            return dataset_id
+        manifest = replay.get("manifest")
+        if isinstance(manifest, dict) and isinstance(manifest.get("dataset_id"), str):
+            return manifest["dataset_id"]
+        return None
+
     async def _filter_graph_scores(
-        self, caller: User | Agent, messages: list[MessageView]
+        self,
+        caller: User | Agent,
+        messages: list[MessageView],
+        *,
+        may_use_dojo: bool,
     ) -> None:
         """Recheck label access on graph cards saved before a holdout was hidden."""
         scores = [
-            part.replay
+            (part.replay, dataset_id)
             for message in messages
             for part in message.parts
             if isinstance(part, GraphPart)
             and part.replay
-            and isinstance(part.replay.get("dataset_id"), str)
+            and (dataset_id := self._replay_dataset_id(part.replay)) is not None
         ]
         if not scores:
             return
         allowed = set()
-        if isinstance(caller, Agent) or Permission.use_dojo in caller.permissions:
+        if may_use_dojo:
             datasets = await self.session.scalars(
                 select(DojoDataset).where(
-                    DojoDataset.id.in_({score["dataset_id"] for score in scores})
+                    DojoDataset.id.in_({dataset_id for _, dataset_id in scores})
                 )
             )
             allowed = {row.id for row in datasets if not labels_hidden(row, caller)}
-        for score in scores:
-            if score["dataset_id"] not in allowed:
+        for score, dataset_id in scores:
+            if dataset_id not in allowed:
                 score.pop("label_evaluation", None)
                 if isinstance(score.get("manifest"), dict):
-                    score["manifest"].pop("labels_digest", None)
+                    score["manifest"] = {
+                        k: v
+                        for k, v in score["manifest"].items()
+                        if k != "labels_digest"
+                    }
 
     async def post(
         self, caller: User | Agent, conversation_id: str, message: MessageCreate

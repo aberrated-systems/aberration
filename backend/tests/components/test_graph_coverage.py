@@ -278,6 +278,7 @@ async def test_only_labels_in_the_replayed_window_are_scored_and_holdouts_stay_h
     [
         recording(1000),
         recording(1000, 2000, 2000),
+        recording(1000, 2000, 1500),
         Ran(lines=recording(1000, 2000, 3000).lines, failure="host failed"),
         Ran(
             lines=[
@@ -298,3 +299,14 @@ async def test_partial_or_failed_replays_do_not_publish_quality_metrics(dataset,
         assert result.failure.tick == 1
     assert result.label_evaluation is None
     assert result.fired_per_day is None
+    assert result.alarms.episodes_per_day is None
+
+
+async def test_submillisecond_dataset_window_does_not_emit_false_coverage_note(dataset):
+    library, sandbox, request, data = dataset
+    data.start_at = at(1.0004)
+    data.end_at = at(3.0004)
+    sandbox.replay_graph.return_value = recording(1000, 2000, 3000)
+    result = await library.replay_graph(GraphRunAccess(User(), True), request)
+    assert result.passed
+    assert not any("do not span" in note for note in result.coverage.notes)

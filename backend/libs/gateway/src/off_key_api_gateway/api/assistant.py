@@ -297,9 +297,14 @@ class Shown:
     ) -> None:
         prior = self.graph_part or {}
         previous_id = prior.get("replay", {}).get("run_id")
-        if previous_id and previous_id == arguments.get("run_id"):
-            arguments = {**prior, **arguments}
-        graph_doc = arguments.get("graph")
+        merged = (
+            {**prior, **{k: v for k, v in arguments.items() if v is not None}}
+            if previous_id and previous_id == arguments.get("run_id")
+            else dict(arguments)
+        )
+        manifest = answered.get("manifest")
+        manifest_map = manifest if isinstance(manifest, Mapping) else {}
+        graph_doc = merged.get("graph") or manifest_map.get("graph")
         if not isinstance(graph_doc, Mapping):
             return
         next_part = self._part_for_graph(graph_doc)
@@ -307,10 +312,11 @@ class Shown:
         next_part.pop("replay", None)
         if not next_part.get("name") and graph_doc.get("title"):
             next_part["name"] = str(graph_doc["title"])[:120]
-        if isinstance(arguments.get("bindings"), Mapping):
+        raw_bindings = merged.get("bindings") or manifest_map.get("bindings")
+        if isinstance(raw_bindings, Mapping):
             next_part["bindings"] = {
                 str(k): [str(v) for v in vals]
-                for k, vals in arguments["bindings"].items()
+                for k, vals in raw_bindings.items()
                 if isinstance(vals, list)
             }
         replay_keys = (
@@ -334,7 +340,6 @@ class Shown:
                 for key, value in alarms.items()
                 if key not in {"listed", "gaps", "excluded"}
             }
-        manifest = answered.get("manifest")
         if isinstance(manifest, Mapping):
             replay_summary["manifest"] = {
                 k: v for k, v in manifest.items() if k not in {"graph", "bindings"}

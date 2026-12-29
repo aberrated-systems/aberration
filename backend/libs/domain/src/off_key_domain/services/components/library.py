@@ -82,6 +82,7 @@ from .replays import (
     readings_csv,
     summarize,
     summarize_graph,
+    valid_graph_lines,
 )
 from .reviewer import ComponentReviewer, ComponentReviewRequest
 from .sandbox import Sandbox, get_sandbox
@@ -728,13 +729,14 @@ class ComponentLibrary:
             host_call_handler=host_call_handler,
         )
         failed = graph_failure(ran.lines, times, ran.failure)
+        lines = valid_graph_lines(ran.lines, times)
         labels = [
             (start_ms, end_ms)
             for start_ms, end_ms in inputs.labels or ()
             if times and start_ms <= times[-1] and end_ms >= times[0]
         ]
         summary = summarize_graph(
-            ran.lines,
+            lines,
             labels=labels,
             graph=graph,
             bindings=snapshot.bindings,
@@ -743,6 +745,11 @@ class ComponentLibrary:
         failed = summary["stopped"] or failed
         ticks = summary["ticks"]
         passed = failed is None and ticks == len(times) and bool(times)
+        alarms = (
+            summary["alarms"]
+            if passed
+            else summary["alarms"].model_copy(update={"episodes_per_day": None})
+        )
         coverage = inputs.coverage(
             summary, len(times), snapshot.tick_limit, snapshot.max_stale_ms
         )
@@ -758,9 +765,9 @@ class ComponentLibrary:
                 "passed": passed,
                 "failure": failed,
                 "fired_count": summary["fired_count"],
-                "alarms": summary["alarms"],
+                "alarms": alarms,
                 "fired_per_day": per_day(
-                    coverage.scored_firings, summary["alarms"].evaluated_seconds
+                    coverage.scored_firings, alarms.evaluated_seconds
                 )
                 if passed
                 else None,
@@ -777,7 +784,7 @@ class ComponentLibrary:
                     graph,
                     snapshot,
                     inputs.inline_times is not None,
-                    ran.lines,
+                    lines,
                     labels,
                     model_revisions,
                     FUEL,
@@ -788,7 +795,7 @@ class ComponentLibrary:
             self.session,
             snapshot,
             result,
-            ran.lines,
+            lines,
             source_run_id=source_run_id,
             graph=graph,
             component_ids=component_ids,

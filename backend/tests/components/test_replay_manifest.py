@@ -190,3 +190,25 @@ async def test_replay_reports_the_revision_used_by_the_host_call(monkeypatch):
         GraphRunAccess(User(), True), GraphReplayCreate(graph=GRAPH, readings_csv=CSV)
     )
     assert result.manifest.model_revisions == {"chosen": "weights-a"}
+
+
+async def test_inline_replay_manifest_keeps_max_stale_ms():
+    sandbox = AsyncMock()
+    sandbox.replay_graph.return_value = Ran(
+        lines=[HEADER, {"time": 1000, "ports": {}}, {"time": 2000, "ports": {}}]
+    )
+    library = ComponentLibrary(AsyncMock(), sandbox=sandbox)
+    library.session.add = Mock()
+    library.session.add_all = Mock()
+    library._resolve_graph_artifacts = AsyncMock(return_value=({}, []))
+    result = await library.replay_graph(
+        GraphRunAccess(User(), True),
+        GraphReplayCreate(
+            graph=GRAPH,
+            readings_csv="time,x\n1000,1.0\n2000,\n",
+            max_stale_ms=1000,
+        ),
+    )
+    assert result.manifest.source == "inline"
+    assert result.manifest.max_stale_ms == 1000
+    assert result.coverage.max_stale_ms == 1000
