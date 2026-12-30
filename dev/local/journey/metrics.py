@@ -3,7 +3,19 @@
 import json
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime
 from hashlib import sha256
+
+STAGES = ("discovery", "protocol", "repair", "return-window", "reviewer")
+
+
+def stage_marker(stage):
+    if stage not in STAGES:
+        raise ValueError("Unknown trial stage.")
+    return f"[Aberration trial {stage}]"
+
+
+STAGE_MARKERS = {stage_marker(name): name for name in STAGES}
 
 GRAPH_REPLAYS = {"replay_graph", "replay_graph_run"}
 REPLAYS = GRAPH_REPLAYS | {"replay_component"}
@@ -63,6 +75,46 @@ def call_counts():
     )
 
 
+def token_counts():
+    return Counter(
+        responses=0,
+        input_tokens=0,
+        cached_input_tokens=0,
+        uncached_input_tokens=0,
+        output_tokens=0,
+        total_tokens=0,
+    )
+
+
+def stage_counts():
+    return {
+        "mcp": call_counts(),
+        "by_tool": defaultdict(call_counts),
+        "tokens": token_counts(),
+        "repeats_from_prior_stages": 0,
+        "active_seconds": None,
+        "completed_turns": 0,
+        "aborted_turns": 0,
+    }
+
+
+def timestamp(event):
+    try:
+        stamp = datetime.fromisoformat(event["timestamp"])
+        return stamp.timestamp() if stamp.tzinfo else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def message_stage(item):
+    content = item.get("content")
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        message = content[0].get("text")
+        if isinstance(message, str):
+            return STAGE_MARKERS.get(message.partition("\n")[0].strip(), "unlabelled")
+    return "unlabelled"
+
+
 def answers(result):
     content = result.get("content")
     if isinstance(content, list):
@@ -100,6 +152,13 @@ def _wait_cell_id(payload):
 class Session:
     def __init__(self):
         self.arguments = set()
+        self.stage_arguments = defaultdict(set)
+        self.stage = "unlabelled"
+        self.in_task = False
+        self.awaiting_message = False
+        self.started = None
+        self.elapsed = 0.0
+        self.invalid_clocks = set()
         self.responses = set()
         self.running = {}
         self.waits = {}
@@ -111,18 +170,42 @@ class Session:
             "code_mode": Counter(
                 execs=0, script_failures=0, host_disabled=0, multiple_mutations=0
             ),
-            "tokens": Counter(
-                responses=0,
-                input_tokens=0,
-                cached_input_tokens=0,
-                uncached_input_tokens=0,
-                output_tokens=0,
-                total_tokens=0,
-            ),
+            "tokens": token_counts(),
+            "by_stage": defaultdict(stage_counts),
+            "active_seconds": None,
+            "active_seconds_to_first_graph_pass": None,
             "unrecognized_mcp_calls": 0,
             "malformed_lines": 0,
             "invalid_usage_records": 0,
         }
+
+    @property
+    def current(self):
+        return self.report["by_stage"][self.stage]
+
+    def duration(self, event):
+        end = timestamp(event)
+        if self.started is None or end is None or end < self.started:
+            return None
+        return end - self.started
+
+    def end_task(self, event, outcome):
+        duration = self.duration(event)
+        if duration is None:
+            self.invalid_clocks.add(self.stage)
+            self.current["active_seconds"] = None
+        elif self.stage not in self.invalid_clocks:
+            self.elapsed += duration
+            previous = self.current["active_seconds"] or 0
+            self.current["active_seconds"] = round(previous + duration, 6)
+        self.report["active_seconds"] = (
+            None if self.invalid_clocks else round(self.elapsed, 6)
+        )
+        if outcome:
+            self.current[outcome] += 1
+        self.in_task = False
+        self.started = None
+        self._clear_unclosed_execs()
 
     def usage(self, payload):
         key = payload.get("response_id")
@@ -145,14 +228,16 @@ class Session:
             self.report["invalid_usage_records"] += 1
             return
         self.responses.add(key)
-        self.report["tokens"].update(
-            responses=1,
-            input_tokens=inputs,
-            cached_input_tokens=cached,
-            uncached_input_tokens=inputs - cached,
-            output_tokens=outputs,
-            total_tokens=inputs + outputs,
-        )
+        counts = {
+            "responses": 1,
+            "input_tokens": inputs,
+            "cached_input_tokens": cached,
+            "uncached_input_tokens": inputs - cached,
+            "output_tokens": outputs,
+            "total_tokens": inputs + outputs,
+        }
+        self.report["tokens"].update(counts)
+        self.current["tokens"].update(counts)
 
     def _finish_script(self, script_key, status):
         counts = self.report["code_mode"]
@@ -205,10 +290,14 @@ class Session:
             return False
         key = (tool, sha256(json.dumps(args, sort_keys=True).encode()).digest())
         repeated = key in self.arguments
+        seen_here = self.stage_arguments[self.stage]
+        if repeated and key not in seen_here:
+            self.current["repeats_from_prior_stages"] += 1
+        seen_here.add(key)
         self.arguments.add(key)
         return repeated
 
-    def call(self, item):
+    def call(self, item, event):
         name = item.get("tool")
         if (
             item.get("server") != "aberration"
@@ -245,7 +334,12 @@ class Session:
             outcome = "successes" if succeeded else "unknown"
         repeated = self.repeated(name, item.get("arguments"))
         total = self.report["mcp"]
-        for counts in (total, self.report["by_tool"][name]):
+        for counts in (
+            total,
+            self.report["by_tool"][name],
+            self.current["mcp"],
+            self.current["by_tool"][name],
+        ):
             counts["calls"] += 1
             counts[outcome] += 1
             counts["errors"] += error
@@ -260,6 +354,20 @@ class Session:
                 and self.report["first_passing_graph_replay_call"] is None
             ):
                 self.report["first_passing_graph_replay_call"] = total["calls"]
+                duration = self.duration(event)
+                if duration is not None and not self.invalid_clocks:
+                    self.report["active_seconds_to_first_graph_pass"] = round(
+                        self.elapsed + duration, 6
+                    )
+
+    def completed_item(self, event, item):
+        if not isinstance(item, dict):
+            return
+        if item.get("type") == "UserMessage" and self.in_task and self.awaiting_message:
+            self.awaiting_message = False
+            self.stage = message_stage(item)
+        elif item.get("type") == "McpToolCall":
+            self.call(item, event)
 
     def add(self, event):
         payload = event.get("payload")
@@ -272,12 +380,21 @@ class Session:
             self.code_mode(payload)
         elif kind == "event_msg":
             msg_type = payload.get("type")
-            if msg_type == "item_completed":
-                item = payload.get("item")
-                if isinstance(item, dict) and item.get("type") == "McpToolCall":
-                    self.call(item)
+            if msg_type == "task_started":
+                if self.in_task:
+                    self.end_task({}, None)
+                self.stage = "unlabelled"
+                self.started = timestamp(event)
+                self.in_task = self.awaiting_message = True
+            elif msg_type == "item_completed":
+                self.completed_item(event, payload.get("item"))
             elif msg_type in {"turn_aborted", "task_complete"}:
-                self._clear_unclosed_execs()
+                self.end_task(
+                    event,
+                    "aborted_turns"
+                    if msg_type == "turn_aborted"
+                    else "completed_turns",
+                )
 
 
 def summarize(lines):
@@ -291,6 +408,8 @@ def summarize(lines):
             session.report["malformed_lines"] += 1
         else:
             session.add(event)
+    if session.in_task:
+        session.end_task({}, None)
     for mutations in session.running.values():
         session.report["code_mode"]["multiple_mutations"] += mutations > 1
     session.running.clear()

@@ -1,29 +1,74 @@
 """Launcher and independent checks for a closed observation window."""
 
+from contextlib import contextmanager
+
 from aberration import ApiError, Client
 
-from .fixture import POLICY, millis, publish, score
+from .fixture import MIN_COVERAGE, MIN_SECONDS, POLICY, millis, publish, score
 from .operator import BASE, PORT, participant
 from .participant import inspect_runs, launch_request
 
 
+@contextmanager
+def launcher_client(path):
+    with Client(BASE, (path / "launcher").read_text(), pause=0.5) as client:
+        profile = client.get_agent()
+        if (
+            str(profile["id"]) != (path / "launcher.id").read_text().strip()
+            or profile["starts"] != "shadow"
+        ):
+            raise SystemExit("Check the launcher identity and its shadow-only grant.")
+        yield client
+
+
 def validate(client, proposal, ids):
+    if proposal["selected"] == proposal["baseline"]:
+        raise ValueError("Choose two different frozen runs.")
     selected, baseline = [
         client.get_graph_run(proposal[key]) for key in ("selected", "baseline")
     ]
-    inspect_runs(selected, baseline)
+    dataset_id = proposal.get("dataset")
+    for key, run in (("selected", selected), ("baseline", baseline)):
+        result = run["result"]
+        if run["id"] != proposal[key] or result["dataset_id"] != dataset_id:
+            raise ValueError("Use the requested pair from original recorded telemetry.")
+        eligibility = run.get("component_eligibility")
+        if not eligibility:
+            raise SystemExit("Update the local stack to check component eligibility.")
+        if not eligibility["shadow_eligible"]:
+            raise SystemExit(
+                f"The {key} run needs a component check. Ask the designer to check "
+                "component_eligibility and use replay_component for each draft."
+            )
+        elapsed = (millis(result["end"]) - millis(result["start"])) / 1000
+        scored = result["alarms"]["evaluated_seconds"]
+        if elapsed <= 0 or scored < MIN_SECONDS or scored < elapsed * MIN_COVERAGE:
+            raise SystemExit(
+                f"The {key} run needs {MIN_SECONDS} scored seconds and "
+                f"{MIN_COVERAGE:.0%} elapsed coverage. Check the gaps before shadow."
+            )
+    try:
+        inspect_runs(selected, baseline)
+    except AssertionError:
+        raise SystemExit(
+            "Choose two passing runs on the same frozen inputs. Use replay_graph_run "
+            "and keep the same bindings, runtime, fuel and scoring policy."
+        ) from None
     body = launch_request(selected)
-    assert proposal["proposal"] == body
     bound = {v for lanes in body["bindings"].values() for v in lanes}
-    assert set(ids[:2]) <= bound <= set(ids)
-    assert body["max_stale_ms"] == 0
-    assert selected["result"]["alarms"]["policy"] == POLICY
-    assert selected["result"]["coverage"]["scored_ticks"] > 0
+    if not set(ids[:2]) <= bound <= set(ids):
+        raise SystemExit(
+            "Bind at least flow and speed using only this trial's readings."
+        )
+    if body["max_stale_ms"] != 0 or selected["result"]["alarms"]["policy"] != POLICY:
+        raise SystemExit("Use zero hold, zero warm-up ticks and a 1500 ms gap limit.")
+    if selected["result"]["coverage"]["scored_ticks"] <= 0:
+        raise SystemExit("Both replays need scored ticks. Check the bound readings.")
     return body
 
 
 def launch(client, body):
-    assert body["shadow"] is True and client.get_agent()["starts"] == "shadow"
+    assert body["shadow"] is True
     started = client.create_component_graph_monitor(body)
     mid = started["monitor_id"]
     print("Shadow", mid, flush=True)
@@ -86,8 +131,12 @@ def observe(client, ids, mid, window):
 
 
 def stream(path, topic, ids, plan, proposal):
-    with Client(BASE, (path / "launcher").read_text(), pause=0.5) as client:
+    with launcher_client(path) as client:
         body = validate(client, proposal, ids)
+        if proposal["proposal"] != body:
+            raise ValueError(
+                "The launch configuration differs from the confirmed proposal."
+            )
         mid = launch(client, body)
         (path / "monitor").write_text(mid)
         window = publish(PORT, topic, plan, realtime=True)

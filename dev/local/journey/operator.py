@@ -6,6 +6,7 @@ import secrets
 import subprocess
 from contextlib import contextmanager
 from getpass import getpass
+from pathlib import Path
 
 import httpx
 from aberration import ApiError, Client
@@ -178,3 +179,57 @@ def probe(path):
         } <= set(tools)
         results[role] = tools
     return results
+
+
+def session_metrics(path, role, environment):
+    """Return only aggregates from the single rollout in this role's trial volume."""
+    marker = path / (role + ".login")
+    if marker.is_symlink() or not marker.is_file():
+        return {"available": False, "reason": "No trial login"}
+    volume = marker.read_text().strip()
+    if not re.fullmatch(re.escape(f"{PROJECT}-{role}-") + "[0-9a-f]{32}", volume):
+        return {"available": False, "reason": "Unexpected trial volume"}
+    reader = """
+import sys
+from pathlib import Path
+root = Path("/sessions")
+files = [
+    p for p in root.rglob("rollout-*.jsonl")
+    if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root)
+]
+if len(files) != 1:
+    sys.exit(1)
+sys.stdin = files[0].open(encoding="utf-8")
+"""
+    proc = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--log-driver=none",
+            "--read-only",
+            "--user=65534:65534",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--mount",
+            f"type=volume,source={volume},target=/sessions,volume-subpath=sessions,readonly,volume-nocopy",
+            "-i",
+            "--entrypoint",
+            "python",
+            PROJECT + "-participant",
+            "-I",
+            "-B",
+            "-",
+        ],
+        env=environment,
+        input=reader + Path(__file__).with_name("metrics.py").read_text(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    if proc.returncode:
+        return {"available": False, "reason": "Expected one readable trial session"}
+    return json.loads(proc.stdout)

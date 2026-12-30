@@ -629,7 +629,11 @@ class ComponentLibrary:
                 chain.from_iterable(request.bindings.values()),
             )
         return GraphValidationView(
-            input_widths=input_widths(request.graph), warnings=resolved.warnings
+            input_widths=input_widths(request.graph),
+            warnings=resolved.warnings,
+            component_eligibility=await graph_runs.component_eligibility(
+                self.session, resolved.component_ids
+            ),
         )
 
     async def replay_graph(
