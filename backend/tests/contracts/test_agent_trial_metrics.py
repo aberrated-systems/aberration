@@ -93,6 +93,7 @@ def test_stages_count_active_time_usage_and_repeated_calls_across_resumes():
     )
     assert report["active_seconds"] == 17
     assert report["active_seconds_to_first_graph_pass"] == 12
+    assert report["repair_seconds"] == [3]
     assert discovery["active_seconds"] == 5 and protocol["active_seconds"] == 9
     assert repair["active_seconds"] == 3 and repair["aborted_turns"] == 1
     assert discovery["tokens"] == protocol["tokens"]

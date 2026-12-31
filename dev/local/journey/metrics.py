@@ -174,6 +174,7 @@ class Session:
             "by_stage": defaultdict(stage_counts),
             "active_seconds": None,
             "active_seconds_to_first_graph_pass": None,
+            "repair_seconds": [],
             "unrecognized_mcp_calls": 0,
             "malformed_lines": 0,
             "invalid_usage_records": 0,
@@ -191,6 +192,10 @@ class Session:
 
     def end_task(self, event, outcome):
         duration = self.duration(event)
+        if self.stage == "repair":
+            self.report["repair_seconds"].append(
+                round(duration, 6) if duration is not None else None
+            )
         if duration is None:
             self.invalid_clocks.add(self.stage)
             self.current["active_seconds"] = None

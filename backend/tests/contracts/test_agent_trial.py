@@ -12,22 +12,6 @@ from dev.local.journey import code_mode_probe
 from off_key_api_gateway.api.mcp_tools import TOOLS
 
 
-@pytest.fixture
-def launcher(monkeypatch, tmp_path):
-    settings = {"COMPOSE_PROJECT_NAME": "test-trial", **run.PORTS}
-    monkeypatch.setattr(run, "read_environment", lambda path: settings)
-    monkeypatch.setattr(run, "TRIAL", True)
-    from dev.local.journey import operator, trial
-
-    monkeypatch.setattr(operator, "PROJECT", "test-trial")
-    monkeypatch.setattr(trial, "PROJECT", "test-trial")
-    monkeypatch.setattr(trial, "PATH", tmp_path)
-    monkeypatch.setattr(trial, "DIRECTIONS", tmp_path)
-    monkeypatch.setattr(trial, "check_stack", Mock())
-    monkeypatch.setattr(trial, "session", Mock())
-    return trial
-
-
 def test_designer_cannot_mutate_before_protocol(launcher, monkeypatch):
     from dev.local.journey.metrics import MUTATING
 
@@ -81,63 +65,6 @@ def test_trial_metrics_only_read_the_named_session_volume(
     launcher.main()
     assert json.loads(capsys.readouterr().out)["designer"]["available"] is False
     reader.assert_not_called()
-
-
-@pytest.fixture
-def shadow_pair(launcher, monkeypatch):
-    from dev.local.journey import shadow
-
-    ids = {key: str(uuid4()) for key in ("selected", "baseline")}
-    runs = {
-        run_id: {
-            "id": run_id,
-            "source_run_id": ids["baseline"] if run_id == ids["selected"] else None,
-            "inputs_digest": "same-history",
-            "runtime_revision": "trial",
-            "host_version": "1.0",
-            "graph": {},
-            "bindings": {"flow": ["a"], "speed": ["b"]},
-            "fuel": 10000000,
-            "component_eligibility": {"shadow_eligible": True, "pins": []},
-            "result": {
-                "passed": True,
-                "manifest": {"input_digest": "same-history"},
-                "dataset_id": None,
-                "start": "2026-01-01T00:00:00Z",
-                "end": "2026-01-01T00:01:09Z",
-                "coverage": {
-                    "inputs": {},
-                    "truncated": False,
-                    "max_stale_ms": 0,
-                    "scored_ticks": 67,
-                    "loaded_ticks": 70,
-                    "scored": {
-                        "start": "2026-01-01T00:00:00Z",
-                        "end": "2026-01-01T00:01:09Z",
-                    },
-                },
-                "alarms": {"policy": shadow.POLICY, "evaluated_seconds": 65},
-            },
-        }
-        for run_id in ids.values()
-    }
-    starter = Mock()
-    starter.get_agent.return_value = {"id": 40, "starts": "shadow"}
-    starter.get_graph_run.side_effect = runs.__getitem__
-    path = launcher.PATH
-    (path / "protocol.sent").touch()
-    (path / "fixture.json").write_text(
-        json.dumps({"ids": ["a", "b"], "topic": "test", "holdout": {}})
-    )
-    (path / "launcher").write_text("launcher-key")
-    (path / "launcher.id").write_text("40")
-    monkeypatch.setattr(launcher, "account", Mock(side_effect=AssertionError))
-    client = Mock(return_value=nullcontext(starter))
-    monkeypatch.setattr(shadow, "Client", client)
-    monkeypatch.setattr(launcher, "stream", Mock())
-    answers = Mock(side_effect=[*ids.values(), ""])
-    monkeypatch.setattr("builtins.input", answers)
-    return ids, starter, client, answers
 
 
 @pytest.mark.parametrize("private", ["selected", "baseline"])
@@ -239,7 +166,9 @@ def test_only_scripted_journey_accepts_its_declared_history_copy(launcher, shado
 
     ids, starter, _, _ = shadow_pair
     for rid in ids.values():
-        starter.get_graph_run(rid)["result"]["dataset_id"] = "recorded-history"
+        result = starter.get_graph_run(rid)["result"]
+        result["dataset_id"] = "recorded-history"
+        result["manifest"]["source"] = "dataset"
     with pytest.raises(ValueError, match="telemetry"):
         validate(starter, ids, ["a", "b"])
     body = validate(starter, ids | {"dataset": "recorded-history"}, ["a", "b"])
@@ -331,6 +260,7 @@ def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeyp
     monkeypatch.setattr(sys, "argv", ["trial", "reviewer"])
     launcher.main()
     role, prompt = launcher.session.call_args.args
+    assert (launcher.PATH / "review.id").read_text() == rid
     assert role == "reviewer" and f"Inspect {rid}." in prompt
     assert monitor not in prompt and "validate_graph" not in prompt
     assert "1000" in prompt and "expected_revision" in prompt
@@ -579,3 +509,17 @@ def test_unexpected_or_missing_tools_stop_preflight(
         values.pop()
     with pytest.raises(RuntimeError):
         launcher.inspect(role)
+
+
+@pytest.mark.parametrize("role", ["selected", "baseline"])
+def test_shadow_rejects_inline_csv_with_valid_lane_bindings(
+    launcher, shadow_pair, role
+):
+    from dev.local.journey.shadow import validate
+
+    ids, starter, _, _ = shadow_pair
+    for name, rid in ids.items():
+        result = starter.get_graph_run(rid)["result"]
+        result["manifest"]["source"] = "inline" if name == role else "history"
+    with pytest.raises(ValueError, match="telemetry"):
+        validate(starter, ids, ["a", "b"])

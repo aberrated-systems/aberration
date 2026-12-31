@@ -1,4 +1,4 @@
-"""The publisher and the evaluator alone know the mode schedule."""
+"""The publisher and evaluator alone know the operating modes, losses and gaps."""
 
 import json
 import random
@@ -24,32 +24,32 @@ def millis(stamp):
 
 def protocol(seed, shadow):
     rng = random.Random(seed)
+    low = 9 + rng.randrange(3)
+    steady = 7 + rng.randrange(3) if shadow else 12
+    loss = 12 if shadow else 10
     modes = [
-        ("low", 9 + rng.randrange(3)),
+        ("low", low),
         ("startup", 2),
-        ("high", 12),
-        ("restriction", 10),
+        ("high", steady + loss),
         ("recovery", 3),
         ("high", 5),
         ("shutdown", 4),
         ("startup", 2),
-        ("high", 7),
-        ("missing", 3),
-        ("high", 5),
+        ("high", 15),
         ("low", 6),
     ]
-    if shadow:
-        modes[2] = ("high", 7 + rng.randrange(3))
-        modes[3] = ("restriction", 12)
     windows = []
     start = 0
     for name, length in modes:
         windows.append({"mode": name, "start": start, "end": start + length})
         start += length
+    onset = windows[2]["start"] + steady
+    gap = windows[-2]["start"] + 7
     return {
         "seed": seed,
         "modes": windows,
-        "incidents": [w for w in windows if w["mode"] == "restriction"],
+        "incidents": [{"start": onset, "end": onset + loss}],
+        "missing_flow": [{"start": gap, "end": gap + 3}],
         "policy": POLICY,
         "cadence_ms": 1000,
         "deadline_seconds": 6,
@@ -57,6 +57,10 @@ def protocol(seed, shadow):
         "max_false_episodes": 0,
         "min_seconds": MIN_SECONDS,
     }
+
+
+def _at(windows, i):
+    return next((w for w in windows if w["start"] <= i < w["end"]), None)
 
 
 def samples(plan):
@@ -67,14 +71,15 @@ def samples(plan):
             speed = {"low": 1000, "shutdown": 0}.get(mode, 1500)
             flow = {
                 "startup": 40,
-                "restriction": max(40, 56 - 4 * (i - w["start"])),
                 "recovery": min(60, 50 + 5 * (i - w["start"])),
             }.get(mode, speed * 0.04)
+            if incident := _at(plan["incidents"], i):
+                flow = max(40, 56 - 4 * (i - incident["start"]))
             row = {
                 "speed": speed,
                 "pressure": round(1 + speed / 1000 + rng.uniform(-0.02, 0.02), 3),
             }
-            if mode != "missing":
+            if not _at(plan["missing_flow"], i):
                 row["flow"] = flow
             yield row
 
@@ -173,26 +178,18 @@ def register(member, name):
     return topic, ids
 
 
-def score(plan, rows, start, *, end=None):
-    """Match episode onsets to half-open windows and count adjacent scored intervals."""
-    modes = [w["mode"] for w in plan["modes"] for _ in range(w["start"], w["end"])]
-    if end is not None:
-        modes = modes[: 1 + (millis(end) - millis(start)) // 1000]
-    by_mode = {
-        m: {"eligible": 0, "scored": 0, "false_episodes": 0} for m in sorted(set(modes))
-    }
-    for mode in modes[:-1]:
-        by_mode[mode]["eligible"] += 1
+def _observations(plan, rows, start, ticks):
     episodes = []
+    intervals = set()
     previous = None
     for row in rows:
         t = millis(row["timestamp"]) - millis(start)
-        assert t % 1000 == 0 and 0 <= t // 1000 < len(modes)
+        assert t % 1000 == 0 and 0 <= t // 1000 < ticks
         i = t // 1000
         if previous:
             last, before = previous
             assert i > last
-        if not row["scorable"]:
+        if not row["scorable"] or _at(plan["missing_flow"], i):
             previous = None
             continue
         adjacent = (
@@ -201,26 +198,81 @@ def score(plan, rows, start, *, end=None):
             and row["sequence_number"] == before["sequence_number"] + 1
         )
         if adjacent:
-            by_mode[modes[last]]["scored"] += 1
+            intervals.add(last)
         if row["muted"] and (not adjacent or not before["muted"]):
             episodes.append(i)
-            if modes[i] not in ("restriction", "missing"):
-                by_mode[modes[i]]["false_episodes"] += 1
         previous = i, row
-    delays = [
-        next((i - w["start"] for i in episodes if w["start"] <= i < w["end"]), None)
-        for w in plan["incidents"]
-        if w["end"] <= len(modes)
-    ]
-    scored = sum(v["scored"] for v in by_mode.values())
-    false = sum(v["false_episodes"] for v in by_mode.values())
+    return episodes, intervals
+
+
+def _by_mode(plan, ticks, episodes, intervals):
+    """Keep the original report's disjoint time buckets."""
+    by_mode = {}
+    for i in range(ticks):
+        if _at(plan["missing_flow"], i):
+            name = "missing"
+        elif _at(plan["incidents"], i):
+            name = "restriction"
+        else:
+            name = _at(plan["modes"], i)["mode"]
+        counts = by_mode.setdefault(
+            name, {"eligible": 0, "scored": 0, "false_episodes": 0}
+        )
+        counts["eligible"] += i < ticks - 1
+        counts["scored"] += i in intervals
+        counts["false_episodes"] += i in episodes and name not in (
+            "missing",
+            "restriction",
+        )
     for name, v in by_mode.items():
         v["false_per_day"] = (
             round(v["false_episodes"] * 86400 / v["scored"], 2)
             if v["scored"] and name not in ("missing", "restriction")
             else None
         )
-    coverage = scored / (len(modes) - 1) if len(modes) > 1 else 0
+    return dict(sorted(by_mode.items()))
+
+
+def _incident(w, ticks, episodes, intervals, deadline):
+    start, end = w["start"], w["end"]
+    delay = next((i - start for i in episodes if start <= i < end), None)
+    eligible = min(end, ticks - 1) - start
+    scored = sum(start <= i < end for i in intervals)
+    if delay is None:
+        outcome = "missed" if scored else "unobserved"
+    else:
+        outcome = "detected" if delay <= deadline else "late"
+    return delay, {
+        "eligible_seconds": eligible,
+        "scored_seconds": scored,
+        "availability": "none"
+        if not scored
+        else "full"
+        if scored == eligible
+        else "partial",
+        "outcome": outcome,
+    }
+
+
+def score(plan, rows, start, *, end=None):
+    """Match episode onsets to half-open windows and count adjacent scored intervals."""
+    ticks = plan["modes"][-1]["end"]
+    if end is not None:
+        ticks = min(ticks, 1 + (millis(end) - millis(start)) // 1000)
+    episodes, intervals = _observations(plan, rows, start, ticks)
+    by_mode = _by_mode(plan, ticks, episodes, intervals)
+    delays = []
+    incidents = []
+    for w in plan["incidents"]:
+        if w["end"] <= ticks:
+            delay, incident = _incident(
+                w, ticks, episodes, intervals, plan["deadline_seconds"]
+            )
+            delays.append(delay)
+            incidents.append(incident)
+    scored = len(intervals)
+    false = sum(v["false_episodes"] for v in by_mode.values())
+    coverage = scored / (ticks - 1) if ticks > 1 else 0
     timely = sum(d is not None and d <= plan["deadline_seconds"] for d in delays)
     action = (
         "request_data"
@@ -233,8 +285,10 @@ def score(plan, rows, start, *, end=None):
     )
     return {
         "by_mode": by_mode,
-        "eligible_seconds": len(modes) - 1,
+        "eligible_seconds": ticks - 1,
         "scored_seconds": scored,
+        "scored_normal_seconds": sum(not _at(plan["incidents"], i) for i in intervals),
+        "incidents": incidents,
         "coverage": coverage,
         "delays_seconds": delays,
         "episode_offsets": episodes,

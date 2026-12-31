@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 
+import httpx
 from aberration import ApiError, Client
 
 from .fixture import MIN_COVERAGE, MIN_SECONDS, POLICY, millis, publish, score
@@ -11,7 +12,13 @@ from .participant import inspect_runs, launch_request
 
 @contextmanager
 def launcher_client(path):
-    with Client(BASE, (path / "launcher").read_text(), pause=0.5) as client:
+    key = (path / "launcher").read_text().strip()
+    if not key:
+        raise SystemExit("Check the launcher key.")
+    with (
+        httpx.Client(timeout=60, trust_env=False) as http,
+        Client(BASE, key, http=http, pause=0.5) as client,
+    ):
         profile = client.get_agent()
         if (
             str(profile["id"]) != (path / "launcher.id").read_text().strip()
@@ -27,10 +34,18 @@ def validate(client, proposal, ids):
     selected, baseline = [
         client.get_graph_run(proposal[key]) for key in ("selected", "baseline")
     ]
+    return validate_pair(proposal, ids, selected, baseline)
+
+
+def validate_pair(proposal, ids, selected, baseline):
     dataset_id = proposal.get("dataset")
     for key, run in (("selected", selected), ("baseline", baseline)):
         result = run["result"]
-        if run["id"] != proposal[key] or result["dataset_id"] != dataset_id:
+        if (
+            run["id"] != proposal[key]
+            or result["dataset_id"] != dataset_id
+            or result["manifest"]["source"] != ("dataset" if dataset_id else "history")
+        ):
             raise ValueError("Use the requested pair from original recorded telemetry.")
         eligibility = run.get("component_eligibility")
         if not eligibility:

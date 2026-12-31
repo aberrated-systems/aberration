@@ -10,7 +10,7 @@ from time import monotonic
 from uuid import UUID, uuid4
 
 import httpx
-from aberration import ApiError, Client
+from aberration import ApiError, Client, TimedOut
 
 from .__main__ import prepare, write
 from .fixture import MIN_COVERAGE, MIN_SECONDS
@@ -26,6 +26,7 @@ from .operator import (
     run,
     session_metrics,
 )
+from .scoring import score_trial
 from .shadow import evaluate, launcher_client, stream, validate
 
 VERSION = "0.167.0"
@@ -511,6 +512,33 @@ def launcher_metrics():
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
+def score(reports, manual_repairs):
+    try:
+        result = score_trial(PATH, reports, launcher_metrics(), manual_repairs)
+        output = json.dumps(result, indent=2, allow_nan=False)
+        file = PATH / "score.json"
+        if file.is_symlink():
+            raise SystemExit("Check the score file in the trial directory.")
+        file.write_text(output + "\n")
+    except (ApiError, httpx.HTTPError, TimedOut):
+        raise SystemExit(
+            "Cannot read the frozen records. Score while the trial stack and keys are active."
+        ) from None
+    except (
+        AssertionError,
+        KeyError,
+        TypeError,
+        IndexError,
+        ValueError,
+        OSError,
+        OverflowError,
+    ):
+        raise SystemExit(
+            "Cannot verify the trial. Check the saved records and shadow evidence."
+        ) from None
+    print(output)
+
+
 def shadow():
     require_protocol()
     meta = json.loads((PATH / "fixture.json").read_text())
@@ -642,6 +670,7 @@ def main():
             "return-window",
             "reviewer",
             "metrics",
+            "score",
             "close",
         ],
     )
@@ -649,16 +678,24 @@ def main():
     parser.add_argument(
         "--blind", action="store_true", help="Assess one review independently."
     )
+    parser.add_argument("--manual-repairs", type=int)
     args = parser.parse_args()
     if args.blind and args.step != "reviewer":
         parser.error("Use --blind with reviewer only.")
+    if args.manual_repairs is not None and (
+        args.step != "score" or args.manual_repairs < 0
+    ):
+        parser.error("Use --manual-repairs with score and a nonnegative count.")
     if not run.TRIAL or not PROJECT.endswith("-trial") or not __debug__:
         raise ValueError("Use make agent-trial with a dedicated trial installation.")
-    if args.step == "metrics":
+    if args.step in {"metrics", "score"}:
         environment = run.deployment_environment()
         run.ensure_local_docker(environment)
         reports = {role: session_metrics(PATH, role, environment) for role in EXTRA}
-        print(json.dumps(reports | {"launcher": launcher_metrics()}, indent=2))
+        if args.step == "score":
+            score(reports, args.manual_repairs)
+        else:
+            print(json.dumps(reports | {"launcher": launcher_metrics()}, indent=2))
         return
     check_stack()
     if args.step == "prepare":
@@ -680,16 +717,17 @@ def main():
         marker.touch(exist_ok=False)
     elif args.step == "repair":
         require_protocol()
-        session(
-            "designer",
-            "The separate shadow launcher could not verify the handoff. Reopen "
-            "both original runs. Inspect component_eligibility. For any draft "
-            "use replay_component with the pinned settings, recorded port bindings "
-            "and zero hold. Verify both original runs are shadow_eligible. Keep "
-            "their IDs, settings and graph pins unchanged. Report the resulting "
-            "handoff or blocker and stop. Never start a monitor or approve anything.",
-            stage="repair",
-        )
+        with measure_launcher("repair"):
+            session(
+                "designer",
+                "The separate shadow launcher could not verify the handoff. Reopen "
+                "both original runs. Inspect component_eligibility. For any draft "
+                "use replay_component with the pinned settings, recorded port bindings "
+                "and zero hold. Verify both original runs are shadow_eligible. Keep "
+                "their IDs, settings and graph pins unchanged. Report the resulting "
+                "handoff or blocker and stop. Never start a monitor or approve anything.",
+                stage="repair",
+            )
     elif args.step == "shadow":
         shadow()
     elif args.step == "return-window":
@@ -708,6 +746,11 @@ def main():
         prompt = instructions("reviewer")
         if "REVIEW_ID" not in prompt:
             raise ValueError("Include REVIEW_ID in REVIEWER.txt.")
+        record = PATH / "review.id"
+        if not record.exists():
+            run.private_write(record, rid)
+        elif record.read_text() != rid:
+            raise ValueError("Use the original review ID for this trial.")
         session("reviewer", prompt.replace("REVIEW_ID", rid), stage="reviewer")
         (PATH / "reviewer.sent").touch(exist_ok=False)
     elif args.step == "close":
