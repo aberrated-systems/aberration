@@ -315,3 +315,39 @@ dimensions separately.
   preceding designer repair turns to the launcher checks through that
   success. It excludes later repairs, shadow streaming and operator waits.
   Missing stages and unavailable measurements appear as `null`.
+
+## Compare independent repeats
+
+Run the same trial in at least three new worktrees with separate projects
+and fresh participant logins. Use the same revision and reviewer mode for
+all repeats. Preserve each `score.json` before retiring its trial. To compare
+the files offline from a checkout with no local installation, run
+
+```sh
+make -s agent-trial ARGS="compare one/score.json two/score.json three/score.json"
+```
+
+The launcher fingerprints the prompt and inspected tools used in each
+successful turn. It excludes the changing review ID, run IDs, monitor ID
+and window times from the prompt comparison. A repair is optional. When
+more than one trial needs repairs, their repair instructions and tools
+must match. Extra repairs and operator interventions stay in the results.
+
+The comparison checks the model, reasoning effort, client version,
+runtime, scenario, evaluation code and independent review mode. Keep
+blind and classic reviews in separate groups. Checkout, shadow and
+rollout identities must be distinct. The score uses digests for checkout
+and rollout identities. Missing launch records or ambiguous sessions
+leave `trial.control` as `null`. That score remains useful individually.
+Older reports without these records cannot establish a controlled repeat.
+
+Agreement counts matching designer and reviewer actions within each trial.
+It measures convergence. Only the blind group measures agreement without
+seeing the designer's conclusion. Neither establishes that the decision was
+correct. Malformed or unfinished sessions cannot qualify for a repeat.
+
+The output shows action counts and the minimum, median and maximum of
+observed values with separate counts for missing values. Detection delays
+are per incident. A miss has no delay and still counts against recall.
+Participant calls include failures and unknown outcomes. No model or
+Docker access is needed for comparison.

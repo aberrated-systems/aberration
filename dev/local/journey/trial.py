@@ -26,6 +26,7 @@ from .operator import (
     run,
     session_metrics,
 )
+from .repeats import EFFORT, MODEL, control, record_launch
 from .scoring import score_trial
 from .shadow import evaluate, launcher_client, stream, validate
 
@@ -347,8 +348,8 @@ def inspect(role, *, discovery=False):
     if (
         set(data["tools"]) - allowed - {"mcp__aberration"}
         or sorted(data["mcp"]) != sorted(surface)
-        or data["model"] != "gpt-6.2-sol"
-        or data["reasoning"]["effort"] != "high"
+        or data["model"] != MODEL
+        or data["reasoning"]["effort"] != EFFORT
     ):
         raise RuntimeError(
             "Unexpected client capabilities. Do not start a participant."
@@ -373,7 +374,7 @@ def inspect(role, *, discovery=False):
     print(
         "designer discovery" if discovery else role,
         data["model"],
-        "high",
+        EFFORT,
         len(data["mcp"]),
         "Aberration tools · offline Code Mode passed",
         ", ".join(expected),
@@ -461,7 +462,7 @@ def session(role, prompt, *, stage):
         raise ValueError("Check the previous turn with make agent-trial ARGS=metrics.")
     if not signed_in(role):
         raise ValueError(f'First run make agent-trial ARGS="login {role}".')
-    inspect(role, discovery=discovery)
+    profile = inspect(role, discovery=discovery)
     cmd = command(role, discovery=discovery) + ["exec", "--skip-git-repo-check"]
     if resume:
         cmd += ["resume", "--last"]
@@ -475,6 +476,7 @@ def session(role, prompt, *, stage):
         env=env(role),
         check=True,
     )
+    record_launch(PATH, stage, prompt, profile, VERSION)
     pending.unlink()
 
 
@@ -515,6 +517,7 @@ def launcher_metrics():
 def score(reports, manual_repairs):
     try:
         result = score_trial(PATH, reports, launcher_metrics(), manual_repairs)
+        result["trial"]["control"] = control(PATH, reports)
         output = json.dumps(result, indent=2, allow_nan=False)
         file = PATH / "score.json"
         if file.is_symlink():

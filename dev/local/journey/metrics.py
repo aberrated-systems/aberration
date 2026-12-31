@@ -5,6 +5,7 @@ import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from hashlib import sha256
+from uuid import UUID
 
 STAGES = ("discovery", "protocol", "repair", "return-window", "reviewer")
 
@@ -160,6 +161,7 @@ class Session:
         self.elapsed = 0.0
         self.invalid_clocks = set()
         self.responses = set()
+        self.rollouts = set()
         self.running = {}
         self.waits = {}
         self.report = {
@@ -178,6 +180,7 @@ class Session:
             "unrecognized_mcp_calls": 0,
             "malformed_lines": 0,
             "invalid_usage_records": 0,
+            "incomplete_turns": 0,
         }
 
     @property
@@ -191,6 +194,8 @@ class Session:
         return end - self.started
 
     def end_task(self, event, outcome):
+        if outcome is None:
+            self.report["incomplete_turns"] += 1
         duration = self.duration(event)
         if self.stage == "repair":
             self.report["repair_seconds"].append(
@@ -379,7 +384,12 @@ class Session:
         if not isinstance(payload, dict):
             return
         kind = event.get("type")
-        if kind == "token_usage_record":
+        if kind == "session_meta":
+            try:
+                self.rollouts.add(UUID(str(payload.get("id"))))
+            except ValueError:
+                pass
+        elif kind == "token_usage_record":
             self.usage(payload)
         elif kind == "response_item":
             self.code_mode(payload)
@@ -402,6 +412,18 @@ class Session:
                 )
 
 
+def incomplete(session):
+    return any(
+        session.get(k)
+        for k in (
+            "malformed_lines",
+            "invalid_usage_records",
+            "unrecognized_mcp_calls",
+            "incomplete_turns",
+        )
+    )
+
+
 def summarize(lines):
     """Count completed trial calls and model responses without retaining their contents."""
     session = Session()
@@ -418,6 +440,11 @@ def summarize(lines):
     for mutations in session.running.values():
         session.report["code_mode"]["multiple_mutations"] += mutations > 1
     session.running.clear()
+    session.report["rollout_digest"] = (
+        "sha256:" + sha256(session.rollouts.pop().bytes).hexdigest()
+        if len(session.rollouts) == 1
+        else None
+    )
     return session.report
 
 
