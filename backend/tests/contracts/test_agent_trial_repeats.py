@@ -10,11 +10,6 @@ import pytest
 from dev.local.journey import repeats
 from dev.local.journey.metrics import STAGES, stage_marker, summarize
 
-from . import test_agent_trial_score
-
-launcher = test_agent_trial_score.launcher
-shadow_pair = test_agent_trial_score.shadow_pair
-completed_trial = test_agent_trial_score.completed_trial
 PRIVATE = "PRIVATE_PAYLOAD"
 
 
