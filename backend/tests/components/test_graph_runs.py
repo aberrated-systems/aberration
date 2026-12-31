@@ -46,3 +46,17 @@ async def test_replay_refuses_to_change_the_frozen_host_input():
     snapshot.max_stale_ms = None
     with pytest.raises(ConflictError, match="original inputs"):
         await thaw_inputs(AsyncMock(), snapshot)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ({"pump": "r1"}, {"pump": "r2"}, ["model_revisions"]),
+        ({"pump": "r1"}, {"pump": None}, ["unknown_model_revision"]),
+        ({"pump": "r1"}, {}, []),
+    ],
+)
+def test_comparison_checks_shared_models(a, b, expected):
+    from off_key_domain.services.components.graph_runs import model_differences
+
+    assert model_differences(a, b) == expected

@@ -36,6 +36,7 @@ WITHOUT_THE_GRANT = [
     "validate_graph",
     "replay_graph",
     "get_graph_run",
+    "compare_graph_runs",
     "get_graph_run_recording",
     "replay_graph_run",
     "create_monitor_review",
@@ -50,6 +51,7 @@ WITHOUT_THE_GRANT = [
     "get_monitor",
     "get_values",
     "get_monitor_alarms",
+    "get_monitor_evidence_window",
     "find_alarms",
     "list_conversations",
     "read_conversation",
@@ -615,6 +617,7 @@ async def test_an_agent_reads_values_and_a_monitors_alarms(gateway, key, stores)
             start=None,
             end=None,
             limit=10_000,
+            with_timestamps=False,
         )
 
 
@@ -1832,3 +1835,85 @@ async def test_replay_graph_faults_avoid_orphan_datasets_and_remap_series_ids(
     )
     assert out["body"]["dataset_id"] == "ds-copy"
     assert out["body"]["bindings"] == {"flow": ["copy-s1"]}
+
+
+@pytest.mark.asyncio
+async def test_monitor_evidence_preserves_quiet_excluded_and_muted_ticks(
+    gateway, stores, key
+):
+    stores.monitors.get_radar_service.return_value = monitor()
+    stores.data.alarm_observations.return_value.__aiter__.return_value = [
+        dict(
+            timestamp=datetime(2026, 3, 1, 0, 0, n, tzinfo=UTC),
+            created=datetime(2026, 3, 1, 0, 0, n + 1, tzinfo=UTC),
+            newest_rank=6 - n,
+            sequence_number=n,
+            strategy="component_graph",
+            input_timestamps={"r-power": THEN, "unrelated": THEN},
+            alarm=False,
+            muted=n == 5,
+            scorable=n != 3,
+            anomaly_score=None,
+            threshold=0.5,
+            detector_results=[],
+        )
+        for n in range(1, 6)
+    ]
+    args = {
+        "monitor_id": "service-1",
+        "start": THEN,
+        "end": "2026-03-01T00:00:10Z",
+        "limit": 4,
+        "warmup_ticks": 2,
+        "max_gap_ms": 1500,
+    }
+    async with connected(gateway) as client:
+        window = said(await client.call_tool("get_monitor_evidence_window", args))
+        rejected = await client.call_tool(
+            "get_monitor_evidence_window", args | {"limit": 201}
+        )
+    assert rejected.is_error
+    assert window["review"]["complete"] is False
+    assert window["review"]["evaluated_seconds"] == 1
+    assert window["requested_seconds"] == 10
+    assert window["scored_fraction"] == 0.1
+    ticks = window["ticks"]
+    assert [t["sequence_number"] for t in ticks] == [2, 3, 4, 5]
+    assert [t["evaluated"] for t in ticks] == [False, False, True, True]
+    assert [t["muted"] for t in ticks] == [False, False, False, True]
+    assert ticks[-1]["created"] == "2026-03-01T00:00:06Z"
+    assert ticks[-1]["input_timestamps"] == {"r-power": SAID}
+
+
+@pytest.mark.asyncio
+async def test_window_uses_the_same_millisecond_clock_as_scoring(gateway, stores, key):
+    stores.monitors.get_radar_service.return_value = monitor()
+    stamps = [datetime(2026, 3, 1, 0, 0, 0, u, tzinfo=UTC) for u in (400, 600)]
+    stores.data.alarm_observations.return_value.__aiter__.return_value = [
+        dict(
+            timestamp=at,
+            created=None,
+            newest_rank=2 - i,
+            sequence_number=i + 1,
+            strategy="adaptive_stream",
+            input_timestamps={},
+            alarm=False,
+            muted=False,
+            scorable=None,
+            anomaly_score=None,
+            threshold=0.5,
+            detector_results=[],
+        )
+        for i, at in enumerate(stamps)
+    ]
+    args = {
+        "monitor_id": "service-1",
+        "start": stamps[0].isoformat(),
+        "end": stamps[-1].isoformat(),
+    }
+    async with connected(gateway) as client:
+        window = said(await client.call_tool("get_monitor_evidence_window", args))
+    assert window["scored_fraction"] == 1
+    assert window["requested_seconds"] == window["review"]["evaluated_seconds"] == 0.001
+    assert all(t["scorable"] and t["evaluated"] for t in window["ticks"])
+    assert window["ticks"][0]["created"] is None

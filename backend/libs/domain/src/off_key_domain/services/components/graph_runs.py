@@ -26,6 +26,8 @@ from off_key_core.schemas.components import (
     GraphRecordingQuery,
     GraphRecordingTick,
     GraphReplayView,
+    GraphRunComparison,
+    GraphRunEvidence,
     GraphRunView,
 )
 from pydantic import TypeAdapter
@@ -198,6 +200,71 @@ async def run_view(
         if result.failure:
             result.failure.reason = ""
     return view
+
+
+def model_differences(a: dict[str, str | None], b: dict[str, str | None]) -> list[str]:
+    differences = []
+    if None in a.values() or None in b.values():
+        differences.append("unknown_model_revision")
+    if any(a[k] and b[k] and a[k] != b[k] for k in a.keys() & b.keys()):
+        differences.append("model_revisions")
+    return differences
+
+
+def compare_runs(
+    selected: GraphRun, baseline: GraphRun, snapshot: GraphRunSnapshot
+) -> GraphRunComparison:
+    """Compare two saved executions without exposing their graphs or labels."""
+
+    def evidence(run: GraphRun) -> GraphRunEvidence:
+        result = run.result
+        return GraphRunEvidence(
+            run_id=run.id,
+            graph_digest=result["manifest"]["graph_digest"],
+            runtime_revision=run.runtime_revision,
+            host_version=run.host_version,
+            fuel=run.fuel,
+            passed=result["passed"],
+            truncated=result["coverage"]["truncated"],
+            scored=result["coverage"]["scored"],
+            alarms=result["alarms"],
+        )
+
+    a, b = evidence(selected), evidence(baseline)
+    differences = [
+        name
+        for name in ("runtime_revision", "host_version", "fuel", "scored")
+        if getattr(a, name) != getattr(b, name)
+    ]
+    differences.extend(
+        model_differences(
+            selected.result["manifest"]["model_revisions"],
+            baseline.result["manifest"]["model_revisions"],
+        )
+    )
+    if not (a.passed and b.passed):
+        differences.append("failed_run")
+    if a.truncated or b.truncated:
+        differences.append("truncated")
+    if a.alarms.policy != b.alarms.policy:
+        differences.append("policy")
+    if (
+        a.alarms.evaluated_seconds != b.alarms.evaluated_seconds
+        or a.alarms.evaluated_ticks != b.alarms.evaluated_ticks
+        or a.alarms.gaps != b.alarms.gaps
+    ):
+        differences.append("exposure")
+    if not a.alarms.evaluated_seconds or not b.alarms.evaluated_seconds:
+        differences.append("no_scored_time")
+    return GraphRunComparison(
+        inputs_digest=snapshot.inputs_digest,
+        max_stale_ms=snapshot.max_stale_ms,
+        requested=selected.result["coverage"]["requested"],
+        selected=a,
+        baseline=b,
+        differences=differences,
+        episode_delta=None if differences else a.alarms.count - b.alarms.count,
+    )
 
 
 def _chunk(run_id: str, ticks: list[dict[str, Any]]) -> GraphRunChunk:

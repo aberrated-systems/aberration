@@ -116,3 +116,39 @@ class MonitorAlarmReview(AlarmReview):
     complete: bool = Field(
         description="True if all retained rows in the selected window fit."
     )
+
+
+class EvidenceWindowQuery(AlarmPolicy):
+    start: AwareDatetime
+    end: AwareDatetime
+    limit: int = Field(default=50, ge=1, le=200)
+
+    @model_validator(mode="after")
+    def ordered(self) -> "EvidenceWindowQuery":
+        if self.start > self.end:
+            raise ValueError("start must be no later than end.")
+        return self
+
+
+class EvidenceTick(BaseModel):
+    timestamp: datetime
+    created: datetime | None
+    sequence_number: int
+    input_timestamps: dict[str, datetime]
+    evaluated: bool
+    scorable: bool | None
+    alarm: bool
+    muted: bool
+    anomaly_score: float | None
+    threshold: float
+
+
+class MonitorEvidenceWindow(BaseModel):
+    requested_start: datetime
+    requested_end: datetime
+    requested_seconds: float
+    scored_fraction: float | None = Field(
+        description="Evaluated share in milliseconds. Null at zero duration."
+    )
+    review: MonitorAlarmReview
+    ticks: list[EvidenceTick]

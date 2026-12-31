@@ -523,6 +523,32 @@ class GraphRunView(BaseModel):
     component_eligibility: GraphComponentEligibility
 
 
+class GraphRunEvidence(BaseModel):
+    run_id: str
+    graph_digest: str | None
+    runtime_revision: str
+    host_version: str | None
+    fuel: int
+    passed: bool
+    truncated: bool
+    scored: ReplayWindow | None
+    alarms: AlarmReview
+
+
+class GraphRunComparison(BaseModel):
+    inputs_digest: str
+    max_stale_ms: int | None
+    requested: ReplayWindow
+    selected: GraphRunEvidence
+    baseline: GraphRunEvidence
+    differences: list[str] = Field(
+        description="Conditions that prevent comparing episode counts."
+    )
+    episode_delta: int | None = Field(
+        description="Selected minus baseline episodes under matching conditions."
+    )
+
+
 class GraphRunReplay(_Body):
     graph: GraphDocument | None = Field(
         default=None,

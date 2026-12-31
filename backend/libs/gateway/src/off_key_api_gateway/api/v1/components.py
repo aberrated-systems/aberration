@@ -22,6 +22,7 @@ from off_key_core.schemas.components import (
     GraphRecordingQuery,
     GraphReplayCreate,
     GraphReplayView,
+    GraphRunComparison,
     GraphRunReplay,
     GraphRunView,
     GraphValidationRequest,
@@ -240,6 +241,21 @@ async def get_graph_run(
 ):
     """Reopen the frozen replay and check the current promotion stage of its pins."""
     return await library.graph_run(access, run_id)
+
+
+@router.get(
+    "/graph-runs/{run_id}/comparison",
+    response_model=GraphRunComparison,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def compare_graph_runs(
+    run_id: str,
+    baseline_id: str,
+    access: GraphRunAccess = Depends(_graph_access),
+    library: ComponentLibrary = Depends(get_component_library),
+):
+    """Compare measured exposure and episodes on one frozen input snapshot."""
+    return await library.compare_graph_runs(access, run_id, baseline_id)
 
 
 @router.get(

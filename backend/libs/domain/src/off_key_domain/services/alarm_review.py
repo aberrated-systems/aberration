@@ -10,6 +10,7 @@ from off_key_core.schemas.alarm_review import (
     AlarmGap,
     AlarmPolicy,
     AlarmReview,
+    EvidenceTick,
     ExcludedFiring,
     Exclusion,
     GapReason,
@@ -206,10 +207,10 @@ def evidence_scorable(strategy: str, recorded: bool | None) -> bool | None:
     return recorded if strategy == "component_graph" else True
 
 
-def add_evidence(review: AlarmReviewer, row: Mapping[str, Any]) -> None:
+def add_evidence(review: AlarmReviewer, row: Mapping[str, Any]) -> bool:
     """Use the monitor's decision and eligibility as recorded at execution time."""
     fired = row["alarm"] or row["muted"]
-    review.add(
+    return review.add(
         time=round(row["timestamp"].timestamp() * 1000),
         sequence=row["sequence_number"],
         scorable=evidence_scorable(row["strategy"], row["scorable"]),
@@ -226,6 +227,8 @@ async def review_monitor(
     monitor: MonitorDetail,
     query: MonitorAlarmQuery,
     observations: AsyncIterable[Mapping[str, Any]],
+    *,
+    ticks: list[EvidenceTick] | None = None,
 ) -> MonitorAlarmReview:
     policy = AlarmPolicy(max_gap_ms=query.max_gap_ms, warmup_ticks=query.warmup_ticks)
     review = AlarmReviewer(policy)
@@ -234,7 +237,22 @@ async def review_monitor(
         if row["newest_rank"] > query.limit:
             complete = False
             continue
-        add_evidence(review, row)
+        evaluated = add_evidence(review, row)
+        if ticks is not None:
+            ticks.append(
+                EvidenceTick.model_validate(
+                    {
+                        **row,
+                        "evaluated": evaluated,
+                        "scorable": evidence_scorable(row["strategy"], row["scorable"]),
+                        "input_timestamps": {
+                            key: value
+                            for key, value in row["input_timestamps"].items()
+                            if key in monitor.stream_ids
+                        },
+                    }
+                )
+            )
     return MonitorAlarmReview(
         **review.result().model_dump(),
         monitor_id=monitor.id,

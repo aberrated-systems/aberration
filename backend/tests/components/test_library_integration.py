@@ -796,6 +796,24 @@ async def test_inline_coverage_respects_empty_rows_and_early_failure(library, gr
         library.sandbox.fail_at = None
         completed = await client.post(f"{url}/replay", json={}, headers=by)
         assert completed.json()["ticks"] == 4 and completed.json()["passed"]
+
+        async def compare(selected, baseline):
+            return await client.get(
+                f"{PATH}/graph-runs/{selected}/comparison",
+                params={"baseline_id": baseline},
+                headers=by,
+            )
+
+        current = completed.json()["run_id"]
+        blocked = (await compare(current, stopped["run_id"])).json()
+        assert "failed_run" in blocked["differences"]
+        assert blocked["episode_delta"] is None
+        other = await client.post(f"{url}/replay", json={}, headers=by)
+        pair = (await compare(current, other.json()["run_id"])).json()
+        assert pair["episode_delta"] == 0 and not pair["differences"]
+        assert (await compare(current, empty["run_id"])).status_code == 422
+        assert (await compare(current, current)).status_code == 422
+        assert (await compare(current, "missing")).status_code == 404
         assert (await client.get(url, headers=by)).json()["result"] == stopped
 
 
@@ -895,6 +913,15 @@ async def test_graph_run_reopens_after_source_changes_and_replays_identical_inpu
         assert second["graph"] == baseline and second["source_run_id"] == run_id
         assert second["runtime_revision"] == "new-build"
         assert second["inputs_digest"] == saved["inputs_digest"]
+        pair = await call("compare_graph_runs", baseline_id=second["id"])
+        assert pair["inputs_digest"] == saved["inputs_digest"]
+        assert pair["selected"]["alarms"]["count"] == 0
+        assert pair["baseline"]["alarms"]["count"] == 1
+        assert pair["differences"] == ["runtime_revision", "truncated"]
+        assert pair["episode_delta"] is None
+        assert "graph" not in pair["selected"]
+        assert pair["selected"]["run_id"] == run_id
+        assert pair["selected"]["alarms"] == replay["alarms"]
         rows = await call("get_graph_run_recording", run_id=compared["run_id"])
         assert len(rows["ticks"]) == 6 and rows["ticks"][:2] == first["ticks"]
         event = await call(

@@ -479,6 +479,19 @@ export type Evidence = {
   muted: boolean;
 };
 
+export type EvidenceTick = {
+  timestamp: string;
+  created: string | null;
+  sequence_number: number;
+  input_timestamps: Record<string, string>;
+  evaluated: boolean;
+  scorable: boolean | null;
+  alarm: boolean;
+  muted: boolean;
+  anomaly_score: number | null;
+  threshold: number;
+};
+
 export type ExcludedFiring = {
   time: string;
   reason: "warmup" | "unavailable" | "unknown";
@@ -665,6 +678,28 @@ export type GraphReplayView = {
   fired: Array<FiredAt>;
   peak_attributions: Array<FeatureAttribution>;
   recording?: string | null;
+};
+
+export type GraphRunComparison = {
+  inputs_digest: string;
+  max_stale_ms: number | null;
+  requested: ReplayWindow;
+  selected: GraphRunEvidence;
+  baseline: GraphRunEvidence;
+  differences: Array<string>;
+  episode_delta: number | null;
+};
+
+export type GraphRunEvidence = {
+  run_id: string;
+  graph_digest: string | null;
+  runtime_revision: string;
+  host_version: string | null;
+  fuel: number;
+  passed: boolean;
+  truncated: boolean;
+  scored: ReplayWindow | null;
+  alarms: AlarmReview;
 };
 
 export type GraphRunReplay = {
@@ -971,6 +1006,15 @@ export type MonitorDecision = {
   version_digest: string;
   outcome: "approve" | "decline";
   note: string;
+};
+
+export type MonitorEvidenceWindow = {
+  requested_start: string;
+  requested_end: string;
+  requested_seconds: number;
+  scored_fraction: number | null;
+  review: MonitorAlarmReview;
+  ticks: Array<EvidenceTick>;
 };
 
 export type MonitorName = {

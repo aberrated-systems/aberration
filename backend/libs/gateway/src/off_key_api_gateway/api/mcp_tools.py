@@ -20,7 +20,11 @@ from urllib.parse import quote
 import anyio
 import httpx2
 from off_key_core.schemas.agents import AgentProfile
-from off_key_core.schemas.alarm_review import AlarmPolicy, MonitorAlarmQuery
+from off_key_core.schemas.alarm_review import (
+    AlarmPolicy,
+    EvidenceWindowQuery,
+    MonitorAlarmQuery,
+)
 from off_key_core.schemas.components import (
     GraphRecordingQuery,
     GraphRunReplay,
@@ -245,13 +249,15 @@ class Tool:
     deletes: bool
 
     def schema(self) -> dict[str, Any]:
-        return _without_titles(self.arguments.model_json_schema())
+        return _without_titles(
+            self.arguments.model_json_schema(union_format="primitive_type_array")
+        )
 
 
 def _without_titles(schema: Any, names: bool = False) -> Any:
     """Pydantic titles every field after its name, which tells an agent nothing,
     and maps a tagged union's tags beside its `oneOf`, whose `const` tags
-    already say the same.
+    already say the same. Omit null defaults on optional fields.
 
     ``names`` says the keys are names of properties, not words of the schema.
     """
@@ -262,7 +268,11 @@ def _without_titles(schema: Any, names: bool = False) -> Any:
     return {
         key: _without_titles(value, not names and key in {"properties", "$defs"})
         for key, value in schema.items()
-        if names or key not in {"title", "discriminator"}
+        if names
+        or (
+            key not in {"title", "discriminator"}
+            and (key != "default" or value is not None)
+        )
     }
 
 
@@ -370,12 +380,8 @@ async def _holders(api: Api) -> dict[str, dict[str, Any]]:
 
 @tool(Device)
 async def list_readings(api: Api, args: Device):
-    """The readings of one device with their label, unit and kind of value,
-    `interval_seconds` measured between its newest values, and `held_by` the
-    running monitor that watches it. `interval_seconds` is null when too few
-    values were recorded to measure it; `interval_unknown` then says why it
-    was not measured instead. A design's inputs are bound to reading ids, and
-    a reading belongs to one monitor at a time."""
+    """List reading IDs, units, value kinds and the monitor holding each reading.
+    Check interval_seconds for recent cadence or interval_unknown if missing."""
     readings = await api.get(f"/v1/devices/{_segment(args.device_id)}/readings")
     held = await _holders(api)
     intervals: dict[str, float | None] = {}
@@ -447,12 +453,8 @@ class Profile(Args):
 
 @tool(Profile)
 async def profile_reading(api: Api, args: Profile):
-    """What a reading looked like over the last days: how often it reports and
-    where it has gaps, how far its values reach, how much of its variation
-    follows the hour of the day or the day of the week, how far its level
-    moved, and how it relates to its own past: autocorrelation, suggested lags
-    and cycles. Read it before you choose steps, and before you set how many
-    observations a design learns from."""
+    """Inspect cadence, gaps, range, drift, seasonality, autocorrelation,
+    lags and cycles before choosing steps or training length."""
     return await api.get(
         f"/v1/readings/{_segment(args.reading_id)}/profile", {"days": args.days}
     )
@@ -604,6 +606,20 @@ async def get_graph_run(api: Api, args: GraphRunRef):
     run replay_component on recorded readings, then recheck both runs.
     Graph replays alone leave drafts private to their author among agents."""
     return await api.get(f"/v1/components/graph-runs/{_segment(args.run_id)}")
+
+
+class CompareGraphRuns(GraphRunRef):
+    baseline_id: str
+
+
+@tool(CompareGraphRuns)
+async def compare_graph_runs(api: Api, args: CompareGraphRuns):
+    """Compare distinct runs on one frozen snapshot. Check differences
+    before using episode_delta. Inspect ports with get_graph_run_recording."""
+    return await api.get(
+        f"/v1/components/graph-runs/{_segment(args.run_id)}/comparison",
+        {"baseline_id": args.baseline_id},
+    )
 
 
 @tool(RecordingArgs)
@@ -953,9 +969,8 @@ class MonitorRef(Args):
 
 @tool(MonitorRef)
 async def get_monitor(api: Api, args: MonitorRef):
-    """One monitor: whether it runs and in shadow, its readings and how it is
-    doing, who started it, the rationale they gave, the pinned component graph
-    if it is a component-graph monitor, and every start and stop since."""
+    """Inspect monitor state, readings, pinned graph, author, rationale and
+    start and stop history."""
     monitor = await api.get(f"/v1/monitors/{_segment(args.monitor_id)}")
     origin = monitor.get("origin")
     result: dict[str, Any] = {
@@ -984,10 +999,8 @@ class Values(Args):
 
 @tool(Values)
 async def get_values(api: Api, args: Values):
-    """Recorded values of one reading over a time range, to look at what a
-    profile, a test or an alarm points at. A short range answers with every
-    value; a longer one with the first, last, lowest and highest of each
-    stretch: recorded values, never a mean, so a step survives."""
+    """Read one series. Wider windows keep the first, last, lowest and
+    highest actual values per stretch. Narrow the window for every value."""
     query = {
         "start": args.start.isoformat(),
         # Each bucket is drawn as columns of up to four real values each.
@@ -1044,6 +1057,21 @@ async def get_monitor_alarms(api: Api, args: MonitorAlarms):
     query = _sent(args)
     query.pop("monitor_id")
     return await api.get(f"/v1/monitors/{_segment(args.monitor_id)}/alarms", query)
+
+
+class MonitorEvidenceArgs(EvidenceWindowQuery):
+    monitor_id: str
+
+
+@tool(MonitorEvidenceArgs)
+async def get_monitor_evidence_window(api: Api, args: MonitorEvidenceArgs):
+    """Inspect quiet, excluded and firing ticks. Narrow the inclusive window
+    if review.complete is false. Use input_timestamps with get_values."""
+    query = _sent(args)
+    query.pop("monitor_id")
+    return await api.get(
+        f"/v1/monitors/{_segment(args.monitor_id)}/evidence-window", query
+    )
 
 
 ALARMS_FOUND = 50

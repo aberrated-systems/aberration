@@ -910,6 +910,19 @@ class Evidence(TypedDict):
     muted: bool
 
 
+class EvidenceTick(TypedDict):
+    timestamp: str
+    created: str | None
+    sequence_number: int
+    input_timestamps: dict[str, str]
+    evaluated: bool
+    scorable: bool | None
+    alarm: bool
+    muted: bool
+    anomaly_score: float | None
+    threshold: float
+
+
 class ExcludedFiring(TypedDict):
     time: str
     reason: Literal["warmup", "unavailable", "unknown"]
@@ -1223,6 +1236,30 @@ class GraphReplayView(TypedDict):
     peak_attributions: list[FeatureAttribution]
     # Full `aberration.recording/1` NDJSON lines when `include_recording` was requested.
     recording: NotRequired[str | None]
+
+
+class GraphRunComparison(TypedDict):
+    inputs_digest: str
+    max_stale_ms: int | None
+    requested: ReplayWindow
+    selected: GraphRunEvidence
+    baseline: GraphRunEvidence
+    # Conditions that prevent comparing episode counts.
+    differences: list[str]
+    # Selected minus baseline episodes under matching conditions.
+    episode_delta: int | None
+
+
+class GraphRunEvidence(TypedDict):
+    run_id: str
+    graph_digest: str | None
+    runtime_revision: str
+    host_version: str | None
+    fuel: int
+    passed: bool
+    truncated: bool
+    scored: ReplayWindow | None
+    alarms: AlarmReview
 
 
 class GraphRunReplay(TypedDict):
@@ -1709,6 +1746,16 @@ class MonitorDetail(TypedDict):
     # days.
     last_alarm_at: NotRequired[str | None]
     configuration: dict[str, Any]
+
+
+class MonitorEvidenceWindow(TypedDict):
+    requested_start: str
+    requested_end: str
+    requested_seconds: float
+    # Evaluated share in milliseconds. Null at zero duration.
+    scored_fraction: float | None
+    review: MonitorAlarmReview
+    ticks: list[EvidenceTick]
 
 
 class MonitorName(TypedDict):
@@ -3003,6 +3050,32 @@ class Operations:
             },
         )
 
+    def get_monitor_evidence_window(
+        self,
+        monitor_id: str,
+        *,
+        start: str | datetime,
+        end: str | datetime,
+        max_gap_ms: int | None = None,
+        warmup_ticks: int | None = None,
+        limit: int | None = None,
+    ) -> MonitorEvidenceWindow:
+        """Inspect decisions, scored time and gaps in a bounded window.
+
+        `GET /v1/monitors/{monitor_id}/evidence-window` · agent keys: any
+        """
+        return self._call(
+            "GET",
+            f"/v1/monitors/{_segment(monitor_id)}/evidence-window",
+            query={
+                "max_gap_ms": max_gap_ms,
+                "warmup_ticks": warmup_ticks,
+                "start": start,
+                "end": end,
+                "limit": limit,
+            },
+        )
+
     def stop_monitor(
         self, monitor_id: str, body: MonitorStop | None = None
     ) -> MonitorStopped:
@@ -3176,6 +3249,19 @@ class Operations:
         `GET /v1/components/graph-runs/{run_id}` · agent keys: any
         """
         return self._call("GET", f"/v1/components/graph-runs/{_segment(run_id)}")
+
+    def compare_graph_runs(
+        self, run_id: str, *, baseline_id: str
+    ) -> GraphRunComparison:
+        """Compare measured exposure and episodes on one frozen input snapshot.
+
+        `GET /v1/components/graph-runs/{run_id}/comparison` · agent keys: any
+        """
+        return self._call(
+            "GET",
+            f"/v1/components/graph-runs/{_segment(run_id)}/comparison",
+            query={"baseline_id": baseline_id},
+        )
 
     def get_graph_run_recording(
         self,

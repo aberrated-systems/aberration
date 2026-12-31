@@ -50,6 +50,7 @@ from off_key_core.schemas.components import (
     GraphRecordingQuery,
     GraphReplayCreate,
     GraphReplayView,
+    GraphRunComparison,
     GraphRunReplay,
     GraphRunView,
     GraphValidationRequest,
@@ -707,6 +708,17 @@ class ComponentLibrary:
     ) -> GraphRunView:
         run, snapshot = await self.require_graph_run(access, run_id)
         return await graph_runs.run_view(self.session, access.caller, run, snapshot)
+
+    async def compare_graph_runs(
+        self, access: graph_runs.GraphRunAccess, run_id: str, baseline_id: str
+    ) -> GraphRunComparison:
+        selected, snapshot = await self.require_graph_run(access, run_id)
+        baseline, other = await self.require_graph_run(access, baseline_id)
+        if selected.id == baseline.id or snapshot.id != other.id:
+            raise ValidationError(
+                "Use replay_graph_run to compare distinct runs on one snapshot."
+            )
+        return graph_runs.compare_runs(selected, baseline, snapshot)
 
     async def graph_recording(
         self, access: graph_runs.GraphRunAccess, run_id: str, query: GraphRecordingQuery
