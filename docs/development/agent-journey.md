@@ -316,12 +316,34 @@ dimensions separately.
   success. It excludes later repairs, shadow streaming and operator waits.
   Missing stages and unavailable measurements appear as `null`.
 
+## Try the additional evidence tools
+
+Keep the default `designer` command for 001C controls. To test the effect
+of the two public evidence tools in a fresh trial, use
+`make agent-trial ARGS="designer --evidence"` for the first turn. Discovery
+is unchanged. After discovery the designer and the ordinary reviewer can
+also use `compare_graph_runs` and `get_monitor_evidence_window`. The blind
+key still has its six tools. The launcher checks the additional arguments
+before use and includes the chosen tools in the repeat comparison.
+
 ## Compare independent repeats
 
-Run the same trial in at least three new worktrees with separate projects
-and fresh participant logins. Use the same revision and reviewer mode for
-all repeats. Preserve each `score.json` before retiring its trial. To compare
-the files offline from a checkout with no local installation, run
+From a clean checkout, pin three worktrees to the same commit.
+
+```sh
+revision=$(git rev-parse HEAD)
+for trial in one two three
+do
+    git worktree add --detach "../aberration-$trial" "$revision"
+done
+```
+
+Run the trial in each worktree in turn. Use fresh participant logins, the
+same tools and the same reviewer mode throughout. Run `make agent-trial ARGS=score`
+before closing each trial. Keep its `score.json` from
+`dev/local/state/<project>/cooling-sol/` in a private folder named for that
+trial. Use `make agent-trial ARGS=stop` to free the six ports before starting
+the next project. To compare three saved reports from any checkout, run
 
 ```sh
 make -s agent-trial ARGS="compare one/score.json two/score.json three/score.json"

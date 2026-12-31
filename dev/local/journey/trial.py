@@ -55,6 +55,17 @@ READ = {
     "find_alarms": set(),
     "get_monitor_review": {"review_id", "summary"},
 }
+EVIDENCE = {
+    "compare_graph_runs": {"run_id", "baseline_id"},
+    "get_monitor_evidence_window": {
+        "monitor_id",
+        "start",
+        "end",
+        "max_gap_ms",
+        "warmup_ticks",
+        "limit",
+    },
+}
 EXTRA = {
     "designer": {
         "get_component_template": set(),
@@ -190,7 +201,8 @@ def tools(role, *, discovery=False):
                 "validate_graph",
             )
         }
-    return READ | EXTRA[role]
+    evidence = EVIDENCE if (PATH / "extra-evidence").exists() else {}
+    return READ | EXTRA[role] | evidence
 
 
 def command(role, *, offline=False, login=False, interactive=False, discovery=False):
@@ -266,6 +278,7 @@ def offline_request(role, *, code_mode, discovery=False):
             Path(__file__).with_name("code_mode_probe.py").read_text(),
             mode,
             *READ,
+            *EVIDENCE,
             *EXTRA["designer"],
             *EXTRA["reviewer"],
         ],
@@ -682,7 +695,16 @@ def main():
         "--blind", action="store_true", help="Assess one review independently."
     )
     parser.add_argument("--manual-repairs", type=int)
+    parser.add_argument(
+        "--evidence",
+        action="store_true",
+        help="Offer replay comparisons and evidence windows after discovery.",
+    )
     args = parser.parse_args()
+    if args.evidence and (
+        args.step != "designer" or (PATH / "designer.started").exists()
+    ):
+        parser.error("Choose designer --evidence before the first designer turn.")
     if args.blind and args.step != "reviewer":
         parser.error("Use --blind with reviewer only.")
     if args.manual_repairs is not None and (
@@ -710,6 +732,11 @@ def main():
             parser.error("Choose designer or reviewer")
         login(args.role)
     elif args.step == "designer":
+        marker = PATH / "extra-evidence"
+        if args.evidence:
+            marker.touch()
+        elif marker.exists():
+            parser.error("Continue this trial with designer --evidence.")
         session("designer", instructions("designer"), stage="discovery")
         (PATH / "discovery.sent").touch(exist_ok=False)
     elif args.step == "protocol":

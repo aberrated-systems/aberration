@@ -32,6 +32,8 @@ TOOLS = REPLAYS | {
     "get_dataset_values",
     "profile_series",
     "get_graph_run",
+    "compare_graph_runs",
+    "get_monitor_evidence_window",
     "get_graph_run_recording",
     "list_monitors",
     "get_monitor",
