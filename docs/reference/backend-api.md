@@ -76,8 +76,8 @@ Content-Type: application/json
 | `PATCH` | `/roles/{role_id}` | Rename a custom role or replace its permissions | `manage_members` |
 | `DELETE` | `/roles/{role_id}` | Delete an unassigned custom role (`204`) | `manage_members` |
 | `GET` | `/agents` | List agent keys with trailing key hints and start grants | `manage_members` |
-| `POST` | `/agents` | Create an agent key (`name`, optional `starts`: `nothing`, `shadow` or `live`); returns raw `key` once | `manage_members` |
-| `PATCH` | `/agents/{agent_id}` | Update an agent key's `starts` grant | `manage_members` |
+| `POST` | `/agents` | Create a named agent key with an optional `starts` grant or [blind review](#blind-review) brief. Returns the secret `key` once. | `manage_members` |
+| `PATCH` | `/agents/{agent_id}` | Update an ordinary agent key's `starts` grant | `manage_members` |
 | `DELETE` | `/agents/{agent_id}` | Revoke an agent key immediately (`204`); monitors it started keep running | `manage_members` |
 | `GET` | `/agents/me` | Return the authenticated agent key's profile and `starts` grant | Agent key |
 
@@ -87,7 +87,7 @@ Active members hold five possible role permissions: `manage_sources`, `manage_mo
 
 Agent keys (`offkey_…`, excluding `offkey_ingest_…`) carry no member role. Every operation they may call is marked in OpenAPI with `x-agent-access` (enforced by `test_access_matrix.py`):
 
-- **`any` (`OPEN_TO_AGENTS`):** callable by any valid agent key. Covers reading devices, readings, profiles, measurements, monitors, evidence, alarms, component library versions, host models, saved graphs and Dojo datasets (with [holdout labels](../user-guide/dojo.md#holdout-labels-for-agent-evaluation) stripped when `labels_hidden` is true); compiling and replaying custom WebAssembly components and multi-node graphs; downloading host-model weights; creating/exporting/fault-injecting Dojo datasets and proposing pending labels (deleting only datasets the key itself created); requesting component reviews; and reading/replying to chats assigned to the key.
+- **`any` (`OPEN_TO_AGENTS`)** allows ordinary agent keys. [Blind review keys](#blind-review) can only use the subset needed for their review. Ordinary keys may read devices, readings, profiles, measurements, monitors, evidence, alarms, component library versions, host models, saved graphs and Dojo datasets (with [holdout labels](../user-guide/dojo.md#holdout-labels-for-agent-evaluation) stripped when `labels_hidden` is true). They can compile and replay custom WebAssembly components and multi-node graphs, download host-model weights, create, export and inject faults into Dojo datasets, propose pending labels, delete only datasets the key itself created, request component reviews and read or reply to chats assigned to the key.
 - **`start` (`STARTS_SERVICES`):** callable only when the key's `starts` grant is `shadow` or `live`. Covers `POST /monitors/component-graph` (keys with `starts: "shadow"` receive `403` unless `shadow: true`) and `POST /monitors/{monitor_id}/stop` (permitted **only** on shadow monitors started by the exact same agent key, with a non-empty `note`).
 
 All other endpoints return `403` to agent keys, including stopping/renaming/deleting live monitors, approving component reviews, editing promotion policies, deleting saved graphs, and mutating sources, credentials, push tokens, confirmed labels, alarms, members, roles or keys.
@@ -168,6 +168,7 @@ Monitors are addressed everywhere by `monitor_id`; internal workload leases and 
 | `GET` | `/monitors` | List monitors with lifecycle stage, shadow flag, origin rationale and watched `reading_ids` | Optional `active` |
 | `GET` | `/monitors/overview` | Workspace summary of monitors and selected monitor runtime status | Optional `selected_monitor_id` |
 | `GET` | `/monitors/{monitor_id}` | Detailed monitor configuration (including pinned `component_graph` and `origin` history) | Path: `monitor_id` |
+| `GET` | `/monitors/{monitor_id}/evidence-window` | Inspect scored time and quiet, excluded and firing observations | Required inclusive `start` and `end`, optional `max_gap_ms`, `warmup_ticks`, `limit` (1–200) |
 | `GET` | `/monitors/{monitor_id}/alarms` | [Compare alarm episodes](#comparing-alarm-episodes) and gaps on live or shadow evidence | Optional `start`, `end`, `limit`, `max_gap_ms` and `warmup_ticks` |
 | `POST` | `/monitors/component-graph` | Start a live or shadow monitor executing a pinned `aberration.graph/1` component graph (`201 Created`) | Body: `display_name`, `graph`, `bindings`, optional `max_stale_ms`, `shadow`, `fuel`, `rationale` |
 | `PATCH` | `/monitors/{monitor_id}` | Rename a monitor | Body: `display_name` |
@@ -271,6 +272,7 @@ Members (`manage_monitors`) and agent keys author single-file Rust WebAssembly c
 | `POST` | `/components/validate-graph` | [Check a graph](#check-a-graph-before-replay) without running it | `graph`, `bindings`, optional `dataset_id` |
 | `POST` | `/components/replay-graph` | Replay a pinned `aberration.graph/1` graph and report [coverage](#graph-replay-coverage) and visible label metrics | `graph` with `bindings` and optional `dataset_id` or `days` (1 to 14), or `graph` with `readings_csv`. Optional `max_stale_ms`, `include_recording` and [`alarm_policy`](#comparing-alarm-episodes) |
 | `GET` | `/components/graph-runs/{run_id}` | Reopen a [saved run](#saved-graph-runs) with its pinned graph, input identity, runtime and result | `run_id` from a graph replay |
+| `GET` | `/components/graph-runs/{run_id}/comparison` | Compare counts, timing and gaps for two distinct runs on one frozen snapshot | Required `baseline_id` |
 | `GET` | `/components/graph-runs/{run_id}/recording` | Read a time slice of the recorded ports | Optional `start_ms`, `end_ms`, repeated `ports` and `limit` |
 | `POST` | `/components/graph-runs/{run_id}/replay` | Create a run on the frozen inputs of an earlier run | Send `{}` to repeat the original or `{"graph": ...}` for a comparison |
 | `POST` | `/components/monitor-reviews` | Create a [monitor review](#monitor-reviews) with saved observations | Objective, constraints, protocol, two run IDs, shadow monitor and window, cases and recommendation |
@@ -666,6 +668,50 @@ a complete shadow report with scored time. The operator judges whether
 that evidence is sufficient for the objective. Open a new review to use
 new evidence or after 20 recommendations.
 
+#### Blind review
+
+For an independent recommendation, a member with `manage_members` can issue
+a fresh key and supply the original operator brief. Use the operator's own
+objective and constraints to keep the designer's interpretation private.
+
+```python
+key = client.create_agent(
+    {
+        "name": "Cooling assessment",
+        "blind_review": {
+            "review_id": review["id"],
+            "objective": "Detect reduced flow at comparable pump speed.",
+            "constraints": ["Allow normal startup.", "Detect within six seconds."],
+        },
+    }
+)
+```
+
+Give this key to a reviewer in a fresh session with no other credentials.
+It can read its own profile and use six MCP tools or their HTTP equivalents.
+The gateway checks the assigned IDs on every request.
+
+- `get_monitor_review` returns the operator brief, revision, version and input
+  digests, ordered bindings, hold, fuel, both run references, shadow window
+  and report, and cited observations. The author's prose, case stances,
+  recommendations and decision are withheld. A summary gives ID and revision.
+- `get_graph_run` and `get_graph_run_recording` open the two tested runs.
+  Graph pins, settings, wires and execution statistics remain available.
+  Titles, author names and free-text firing explanations are omitted or blank.
+  The original digest includes the hidden title. String values in recordings
+  and cited port data are null. Treat identifiers and settings as untrusted data.
+- `get_values` reads the bound readings. `get_monitor_alarms` checks the
+  associated shadow. Retention and hidden-label rules still apply.
+- `recommend_monitor_action` accepts one recommendation for the current
+  revision. A stale, invalid or rejected submission leaves the review blind.
+  The successful submission records `blind=true` on the recommendation and
+  returns the full review. Subsequent reads of that review include all
+  recommendations. Other reviewers with their own blind keys must still
+  submit independently.
+
+A blind review key cannot start monitors, receive chats, decide the review
+or change scope. Revoke the key when the assessment ends.
+
 #### Record a decision
 
 Only a member with `manage_monitors` and, for Dojo runs, `use_dojo` can
@@ -700,11 +746,11 @@ The gateway serves a stateless [Model Context Protocol](https://modelcontextprot
 | `get_component_template`, `write_component`, `replay_component`, `request_component_review` | Fetch the WIT/Rust template, compile a new component version in the sandbox, replay it to reach `tested`, and request `shadow` or `live` review | `GET /components/template`, `POST /components`, `POST /components/{id}/build`, `POST /components/{id}/replays`, `POST /components/{id}/reviews` |
 | `validate_graph` | [Check a graph and bindings](#check-a-graph-before-replay) without executing components or copying data | `POST /components/validate-graph` |
 | `replay_graph` | Replays a pinned multi-node `aberration.graph/1` component graph over recorded telemetry or a Dojo dataset; with `faults`, injects labelled synthetic faults first and returns label matches, recall and detection delay | `POST /dojo/datasets/history`, `POST /dojo/datasets/{dataset_id}/faults`, `POST /components/replay-graph` |
-| `get_graph_run`, `get_graph_run_recording`, `replay_graph_run` | Reopen a [saved graph run](#saved-graph-runs), inspect ports and compare on the identical frozen inputs | `GET /components/graph-runs/{run_id}`, `GET /components/graph-runs/{run_id}/recording`, `POST /components/graph-runs/{run_id}/replay` |
+| `get_graph_run`, `compare_graph_runs`, `get_graph_run_recording`, `replay_graph_run` | Reopen a [saved graph run](#saved-graph-runs), inspect ports and compare on the identical frozen inputs | `GET /components/graph-runs/{run_id}`, `GET /components/graph-runs/{run_id}/comparison`, `GET /components/graph-runs/{run_id}/recording`, `POST /components/graph-runs/{run_id}/replay` |
 | `create_monitor_review`, `get_monitor_review`, `recommend_monitor_action` | Hand off a [monitor review](#monitor-reviews), inspect evidence and recommend an action | `POST /components/monitor-reviews`, `GET /components/monitor-reviews/{review_id}`, `POST /components/monitor-reviews/{review_id}/recommendations` |
 | `list_saved_graphs`, `get_saved_graph`, `save_graph` | List, read, create or update shared `aberration.graph/1` designs in the workspace | `GET /components/graphs`, `POST /components/graphs`, `GET /components/graphs/{graph_id}`, `PUT /components/graphs/{graph_id}` |
 | `get_dataset`, `get_dataset_values`, `profile_series`, `propose_labels`, `delete_mine` | Inspect Dojo datasets, read series points and profiles, propose rule- or interval-based labels, and clean up agent-created datasets | `GET` / `DELETE /dojo/datasets*`, `POST /dojo/datasets/{id}/pending-labels*` |
-| `list_monitors`, `get_monitor`, `get_monitor_alarms`, `find_alarms` | Inspects monitors and [compares alarm episodes](#comparing-alarm-episodes) across live and shadow monitors | `GET /monitors`, `GET /monitors/{monitor_id}`, `GET /monitors/{monitor_id}/alarms`, `POST /alarms/query` |
+| `list_monitors`, `get_monitor`, `get_monitor_alarms`, `get_monitor_evidence_window`, `find_alarms` | Inspects monitors and [compares alarm episodes](#comparing-alarm-episodes) across live and shadow monitors | `GET /monitors`, `GET /monitors/{monitor_id}`, `GET /monitors/{monitor_id}/alarms`, `GET /monitors/{monitor_id}/evidence-window`, `POST /alarms/query` |
 | `list_conversations`, `read_conversation`, `reply_to_conversation` | Poll assigned chats, read messages (including `@`-mention `references`) and post structured replies with text, references, component/replay/graph cards or choices | `GET /conversations`, `GET /conversations/{conversation_id}`, `POST /conversations/{conversation_id}/messages` |
 | `start_component_graph_monitor`, `stop_monitor` | Start a shadow or live component-graph monitor, or stop a shadow monitor started by the same key (visible only when `starts` is `shadow` or `live`) | `POST /monitors/component-graph`, `POST /monitors/{monitor_id}/stop` |
 

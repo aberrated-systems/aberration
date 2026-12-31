@@ -1,5 +1,5 @@
 {
- "migration": "004_evidence_scorable.sql",
+ "migration": "005_blind_review.sql",
  "tables": {
   "agent_owners": [
    "PrimaryKeyConstraint(agent_id)",
@@ -9,6 +9,7 @@
   "agents": [
    "PrimaryKeyConstraint(id)",
    "UniqueConstraint(key_hash)",
+   "blind_review JSONB",
    "created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()",
    "created_by TEXT",
    "id INTEGER NOT NULL",

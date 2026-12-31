@@ -3,7 +3,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from off_key_core.auth.agents import OPEN_TO_AGENTS, STARTS_SERVICES
 from off_key_core.db.models import Agent, User
-from off_key_core.schemas.alarm_review import MonitorAlarmQuery, MonitorAlarmReview
+from off_key_core.schemas.alarm_review import (
+    EvidenceTick,
+    EvidenceWindowQuery,
+    MonitorAlarmQuery,
+    MonitorAlarmReview,
+    MonitorEvidenceWindow,
+)
 from off_key_core.schemas.components import (
     ComponentGraphMonitorCreate,
     ComponentGraphMonitorStarted,
@@ -154,6 +160,46 @@ async def get_monitor_alarms(
     data: CatalogueDataService = Depends(get_catalogue_data_service),
 ):
     """Review episodes, muted firings and scored time in retained evidence."""
+    return await _review(monitor_id, query, service, data)
+
+
+@router.get(
+    "/{monitor_id}/evidence-window",
+    response_model=MonitorEvidenceWindow,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+@shared_limit_fetch
+async def get_monitor_evidence_window(
+    request: Request,
+    monitor_id: str,
+    query: Annotated[EvidenceWindowQuery, Query()],
+    service: RadarOrchestrationService = Depends(get_radar_orchestration_service),
+    data: CatalogueDataService = Depends(get_catalogue_data_service),
+):
+    """Inspect decisions, scored time and gaps in a bounded window."""
+    ticks: list[EvidenceTick] = []
+    review = await _review(
+        monitor_id, MonitorAlarmQuery(**query.model_dump()), service, data, ticks
+    )
+    start_ms = round(query.start.timestamp() * 1000)
+    duration = (round(query.end.timestamp() * 1000) - start_ms) / 1000
+    return MonitorEvidenceWindow(
+        requested_start=query.start,
+        requested_end=query.end,
+        requested_seconds=duration,
+        scored_fraction=review.evaluated_seconds / duration if duration else None,
+        review=review,
+        ticks=ticks,
+    )
+
+
+async def _review(
+    monitor_id: str,
+    query: MonitorAlarmQuery,
+    service: RadarOrchestrationService,
+    data: CatalogueDataService,
+    ticks: list[EvidenceTick] | None = None,
+) -> MonitorAlarmReview:
     detail = await service.get_radar_service(monitor_id)
     if not detail:
         raise HTTPException(404, "RADAR service not found")
@@ -168,8 +214,9 @@ async def get_monitor_alarms(
         start=query.start,
         end=query.end,
         limit=query.limit,
+        with_timestamps=ticks is not None,
     )
-    return await review_monitor(monitor, query, observations)
+    return await review_monitor(monitor, query, observations, ticks=ticks)
 
 
 @router.patch("/{monitor_id}", response_model=MonitorName)

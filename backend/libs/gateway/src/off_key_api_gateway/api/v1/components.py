@@ -22,6 +22,7 @@ from off_key_core.schemas.components import (
     GraphRecordingQuery,
     GraphReplayCreate,
     GraphReplayView,
+    GraphRunComparison,
     GraphRunReplay,
     GraphRunView,
     GraphValidationRequest,
@@ -45,6 +46,7 @@ from off_key_core.schemas.components import (
     SavedGraphView,
 )
 from off_key_core.schemas.monitor_reviews import (
+    BlindMonitorReview,
     MonitorDecision,
     MonitorRecommendation,
     MonitorReviewCreate,
@@ -242,6 +244,21 @@ async def get_graph_run(
 
 
 @router.get(
+    "/graph-runs/{run_id}/comparison",
+    response_model=GraphRunComparison,
+    openapi_extra=OPEN_TO_AGENTS,
+)
+async def compare_graph_runs(
+    run_id: str,
+    baseline_id: str,
+    access: GraphRunAccess = Depends(_graph_access),
+    library: ComponentLibrary = Depends(get_component_library),
+):
+    """Compare measured exposure and episodes on one frozen input snapshot."""
+    return await library.compare_graph_runs(access, run_id, baseline_id)
+
+
+@router.get(
     "/graph-runs/{run_id}/recording",
     response_model=GraphRecordingPage,
     openapi_extra=OPEN_TO_AGENTS,
@@ -296,7 +313,7 @@ async def create_monitor_review(
 
 @router.get(
     "/monitor-reviews/{review_id}",
-    response_model=MonitorReviewView,
+    response_model=MonitorReviewView | BlindMonitorReview,
     openapi_extra=OPEN_TO_AGENTS,
 )
 async def get_monitor_review(
@@ -304,7 +321,8 @@ async def get_monitor_review(
     access: GraphRunAccess = Depends(_graph_access),
     reviews: MonitorReviews = Depends(_reviews),
 ):
-    """Reopen the original evidence, recommendations and any member decision."""
+    """Reopen the evidence. Blind reviewers see the member's brief and observations
+    until they submit their recommendation. Other callers see the full record."""
     return await reviews.get(access, review_id)
 
 

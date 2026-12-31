@@ -31,6 +31,7 @@ from off_key_core.auth.tokens import (
 from off_key_core.db.models import (
     Agent,
     IngestToken,
+    MonitorReview,
     RememberedSession,
     RevokedAccessToken,
     User,
@@ -51,8 +52,9 @@ bearer = HTTPBearer(
         "Access token from `POST /v1/auth/login`, sent as "
         "`Authorization: Bearer <token>`. An agent sends its key the same way. "
         f"A key starts with `{AGENT_KEY_PREFIX}` and reaches only the operations "
-        "marked `x-agent-access`: `any` for every key, `start` for a key that "
-        f"may start monitoring services. Scoped push ingest tokens start with "
+        "marked `x-agent-access`: `any` for ordinary keys, `start` for a key that "
+        "may start monitoring services. Blind review keys can only inspect and "
+        "assess their assigned comparison. Scoped push ingest tokens start with "
         f"`{INGEST_TOKEN_PREFIX}` and reach only `/v1/ingest` endpoints."
     ),
     auto_error=False,
@@ -121,6 +123,33 @@ async def agent_by_key(key: str, session: AsyncSession) -> Agent | None:
     )
 
 
+async def _in_review(request: Request, review_id: str, session: AsyncSession) -> bool:
+    """Limit a reviewer to the named comparison and its own evidence."""
+    operation = request.scope["route"].name
+    params = request.path_params
+    if operation == "get_agent":
+        return True
+    if operation in {"get_monitor_review", "recommend_monitor_action"}:
+        return params["review_id"] == review_id
+    if operation not in {
+        "get_graph_run",
+        "get_graph_run_recording",
+        "get_monitor_alarms",
+        "list_measurement_buckets",
+    }:
+        return False
+    row = await session.get(MonitorReview, review_id)
+    if row is None:
+        return False
+    if operation == "get_monitor_alarms":
+        return params["monitor_id"] == row.shadow_monitor_id
+    if operation == "list_measurement_buckets":
+        return any(
+            params["reading_id"] in lane for lane in row.evidence["bindings"].values()
+        )
+    return params["run_id"] in (row.selected_run_id, row.baseline_run_id)
+
+
 async def current_ingest_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     session: AsyncSession = RequestSession,
@@ -171,6 +200,10 @@ async def current_caller(
         refusal = agent_refusal(request.scope.get("route"), starts=agent.starts)
         if refusal:
             raise HTTPException(403, refusal)
+        if agent.blind_review is not None and not await _in_review(
+            request, agent.blind_review["review_id"], session
+        ):
+            raise HTTPException(403, "This key can only assess its assigned review.")
         session.expunge(agent)
         return agent
     member = await signed_in_member(credentials.credentials, session)

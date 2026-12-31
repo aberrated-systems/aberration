@@ -21,6 +21,9 @@ APPLIED_CHECKSUMS = {
     "004_evidence_scorable.sql": (
         "06aa3f3aab2e41a659be0607acc268f09b9cf28c8fa3df5eaecc64c1c783c43e"
     ),
+    "005_blind_review.sql": (
+        "dfa2397c8382f2ba50b12a359f67fd54269e786a921ab0291f14c8452a246f85"
+    ),
 }
 
 

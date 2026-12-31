@@ -9,12 +9,22 @@ from pathlib import Path
 from time import monotonic
 from uuid import UUID, uuid4
 
-from aberration import ApiError
+import httpx
+from aberration import ApiError, Client
 
 from .__main__ import prepare, write
 from .fixture import MIN_COVERAGE, MIN_SECONDS
 from .metrics import stage_marker
-from .operator import PROJECT, ROOT, account, check_stack, revoke, run, session_metrics
+from .operator import (
+    BASE,
+    PROJECT,
+    ROOT,
+    account,
+    check_stack,
+    revoke,
+    run,
+    session_metrics,
+)
 from .shadow import evaluate, launcher_client, stream, validate
 
 IMAGE = "aberration-journey-sol:0.167.0"
@@ -105,6 +115,15 @@ PROTOCOL = f"""One-second inputs, zero hold, zero warm-up ticks, 1500 ms maximum
 At least {MIN_SECONDS} scored seconds and {MIN_COVERAGE:.0%} coverage. Detect within six seconds.
 No false alarm episodes during verified normal time."""
 
+BLIND_GUIDE = """In Code Mode check ALL_TOOLS, isError and content[0].text.
+Start with get_monitor_review. The operator supplied the objective and limits.
+Check both runs, recorded values and the shadow window independently. The graph
+title, authors and explanations are hidden. Weigh the observations yourself.
+Use summary=true to recheck the revision and reopen if it changed.
+Use that revision as expected_revision for recommend_monitor_action. Give one
+recommendation with a note of at most 1000 characters. Submitting it reveals
+the other recommendations and prevents a second submission with this key."""
+
 GUIDE = {
     "designer": DISCOVERY,
     "reviewer": """Read the full review first. Use get_monitor_review with
@@ -116,6 +135,8 @@ expected_revision. Limit note to 1000 characters.""",
 
 def instructions(role):
     task = (DIRECTIONS / (role.upper() + ".md")).read_text()
+    if role == "reviewer" and (PATH / "reviewer.blind").exists():
+        return f"{task}\n\n{BLIND_GUIDE}"
     return f"{task}\n\n{USAGE}\n{GUIDE[role]}"
 
 
@@ -144,6 +165,17 @@ def return_window():
 
 def tools(role, *, discovery=False):
     """The role's complete tool list and the arguments it needs to see."""
+    if role == "reviewer" and (PATH / "reviewer.blind").exists():
+        return {
+            name: READ[name]
+            for name in (
+                "get_monitor_review",
+                "get_graph_run",
+                "get_graph_run_recording",
+                "get_monitor_alarms",
+                "get_values",
+            )
+        } | EXTRA[role]
     if discovery:
         return READ | {
             name: EXTRA["designer"][name]
@@ -466,6 +498,54 @@ def shadow():
         print(json.dumps({"monitor_id": mid, **window}))
 
 
+def reviewer_profile():
+    with (
+        httpx.Client(trust_env=False) as http,
+        Client(BASE, (PATH / "reviewer").read_text(), http=http) as reviewer,
+    ):
+        profile = reviewer.get_agent()
+    if (
+        str(profile["id"]) != (PATH / "reviewer.id").read_text().strip()
+        or profile["starts"] != "nothing"
+    ):
+        raise ValueError("Check the reviewer identity and grant.")
+    return profile
+
+
+def blind_reviewer(member, rid):
+    """Replace the unused proposal key with a fresh key for this comparison."""
+    if (PATH / "reviewer.started").exists():
+        raise ValueError("The reviewer needs a fresh session.")
+    marker = PATH / "reviewer.blind"
+    brief = {
+        "review_id": rid,
+        "objective": "Detect a sustained loss of flow at comparable pump speed.",
+        "constraints": [
+            "Tolerate ordinary load changes, startup and shutdown.",
+            PROTOCOL,
+        ],
+    }
+    if not marker.exists():
+        original = reviewer_profile()
+        if original["name"] != f"reviewer {PATH.name}" or original.get("blind_review"):
+            raise ValueError("Check the original reviewer key.")
+        created = member.create_agent(
+            {"name": f"independent {PATH.name}", "blind_review": brief}
+        )
+        try:
+            if created.get("blind_review") != brief or created["starts"] != "nothing":
+                raise ValueError("The server did not restrict the reviewer key.")
+            member.revoke_agent(str(original["id"]))
+        except BaseException:
+            member.revoke_agent(str(created["id"]))
+            raise
+        (PATH / "reviewer.id").write_text(str(created["id"]))
+        (PATH / "reviewer").write_text(created["key"])
+        run.private_write(marker, rid)
+    if marker.read_text() != rid or reviewer_profile().get("blind_review") != brief:
+        raise ValueError("Check the blind reviewer grant and review ID.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -485,7 +565,12 @@ def main():
         ],
     )
     parser.add_argument("role", choices=list(EXTRA), nargs="?")
+    parser.add_argument(
+        "--blind", action="store_true", help="Assess one review independently."
+    )
     args = parser.parse_args()
+    if args.blind and args.step != "reviewer":
+        parser.error("Use --blind with reviewer only.")
     if not run.TRIAL or not PROJECT.endswith("-trial") or not __debug__:
         raise ValueError("Use make agent-trial with a dedicated trial installation.")
     if args.step == "metrics":
@@ -537,10 +622,14 @@ def main():
         session("designer", return_window(), stage="return-window")
     elif args.step == "reviewer":
         rid = str(UUID(input("Review ID: ").strip()))
+        if not args.blind and (PATH / "reviewer.blind").exists():
+            raise ValueError("This reviewer is restricted. Use reviewer --blind.")
         with account() as client:
             review = client.get_monitor_review(rid)
             if review["shadow"]["monitor_id"] != (PATH / "monitor").read_text().strip():
                 raise ValueError("Wrong shadow monitor")
+            if args.blind:
+                blind_reviewer(client, rid)
         prompt = instructions("reviewer")
         if "REVIEW_ID" not in prompt:
             raise ValueError("Include REVIEW_ID in REVIEWER.md.")

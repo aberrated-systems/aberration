@@ -18,6 +18,7 @@ export type AccessToken = {
 export type AgentCreate = {
   name: string;
   starts?: AgentStarts;
+  blind_review?: BlindReview | null;
 };
 
 export type AgentCreated = {
@@ -25,6 +26,7 @@ export type AgentCreated = {
   name: string;
   key_hint: string;
   starts: AgentStarts;
+  blind_review?: BlindReview | null;
   created_by: string | null;
   created_at: string;
   key: string;
@@ -35,6 +37,7 @@ export type AgentProfile = {
   name: string;
   key_hint: string;
   starts: AgentStarts;
+  blind_review?: BlindReview | null;
   created_by: string | null;
   created_at: string;
 };
@@ -182,6 +185,31 @@ export type AssistantStatus = {
   reason: string | null;
 };
 
+export type BlindMonitorReview = {
+  objective: string;
+  constraints: Array<string>;
+  version_digest: string;
+  dataset_id: string | null;
+  inputs_digest: string;
+  bindings: Record<string, Array<string>>;
+  max_stale_ms: number | null;
+  fuel: number;
+  selected: ReviewedRun;
+  baseline: ReviewedRun;
+  shadow_start: string;
+  shadow_end: string;
+  shadow: MonitorAlarmReview;
+  id: string;
+  revision: number;
+  cases: Array<CitedObservation>;
+};
+
+export type BlindReview = {
+  review_id: string;
+  objective: string;
+  constraints: Array<string>;
+};
+
 export type BrokerReconnect = {
   broker_id: string;
 };
@@ -239,6 +267,14 @@ export type ChoicesPart = {
   type: "choices";
   question: string;
   options: Array<string>;
+};
+
+export type CitedObservation = {
+  source: "selected" | "baseline" | "shadow";
+  time_ms: number;
+  ports: Array<string> | null;
+  values: Record<string, unknown> | null;
+  observation: ShadowObservation | null;
 };
 
 export type CollectionDiagnosis = {
@@ -443,6 +479,19 @@ export type Evidence = {
   muted: boolean;
 };
 
+export type EvidenceTick = {
+  timestamp: string;
+  created: string | null;
+  sequence_number: number;
+  input_timestamps: Record<string, string>;
+  evaluated: boolean;
+  scorable: boolean | null;
+  alarm: boolean;
+  muted: boolean;
+  anomaly_score: number | null;
+  threshold: number;
+};
+
 export type ExcludedFiring = {
   time: string;
   reason: "warmup" | "unavailable" | "unknown";
@@ -629,6 +678,28 @@ export type GraphReplayView = {
   fired: Array<FiredAt>;
   peak_attributions: Array<FeatureAttribution>;
   recording?: string | null;
+};
+
+export type GraphRunComparison = {
+  inputs_digest: string;
+  max_stale_ms: number | null;
+  requested: ReplayWindow;
+  selected: GraphRunEvidence;
+  baseline: GraphRunEvidence;
+  differences: Array<string>;
+  episode_delta: number | null;
+};
+
+export type GraphRunEvidence = {
+  run_id: string;
+  graph_digest: string | null;
+  runtime_revision: string;
+  host_version: string | null;
+  fuel: number;
+  passed: boolean;
+  truncated: boolean;
+  scored: ReplayWindow | null;
+  alarms: AlarmReview;
 };
 
 export type GraphRunReplay = {
@@ -937,6 +1008,15 @@ export type MonitorDecision = {
   note: string;
 };
 
+export type MonitorEvidenceWindow = {
+  requested_start: string;
+  requested_end: string;
+  requested_seconds: number;
+  scored_fraction: number | null;
+  review: MonitorAlarmReview;
+  ticks: Array<EvidenceTick>;
+};
+
 export type MonitorName = {
   id: string;
   display_name: string;
@@ -964,7 +1044,6 @@ export type MonitorReviewCreate = {
 export type MonitorReviewView = {
   objective: string;
   constraints: Array<string>;
-  protocol: string;
   version_digest: string;
   dataset_id: string | null;
   inputs_digest: string;
@@ -976,6 +1055,7 @@ export type MonitorReviewView = {
   shadow_start: string;
   shadow_end: string;
   shadow: MonitorAlarmReview;
+  protocol: string;
   cases: Array<RecordedCase>;
   id: string;
   revision: number;
@@ -1120,6 +1200,7 @@ export type RecordedRecommendation = {
   note: string;
   author: ReviewAuthor;
   created_at: string;
+  blind: boolean;
 };
 
 export type RecordingPreview = {

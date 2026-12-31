@@ -105,6 +105,7 @@ class CatalogueDataService:
         start: datetime | None,
         end: datetime | None,
         limit: int,
+        with_timestamps: bool = False,
     ) -> AsyncIterator[Mapping[str, Any]]:
         return self._evidence.alarm_observations(
             scope=self._ids.scope(stream_ids),
@@ -112,6 +113,7 @@ class CatalogueDataService:
             start=start,
             end=end,
             limit=limit,
+            with_timestamps=with_timestamps,
         )
 
     async def chart_evidence(

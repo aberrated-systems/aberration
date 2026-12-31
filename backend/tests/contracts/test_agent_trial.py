@@ -342,6 +342,65 @@ def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeyp
     launcher.session.assert_not_called()
 
 
+def test_blind_reviewer_gets_fresh_scoped_key_and_no_designer_prose(
+    launcher, monkeypatch
+):
+    monitor, rid = str(uuid4()), str(uuid4())
+    path = launcher.PATH
+    (path / "monitor").write_text(monitor)
+    (path / "REVIEWER.md").write_text("Inspect REVIEW_ID.")
+    (path / "reviewer.id").write_text("17")
+    (path / "reviewer").write_text("old")
+    member = Mock()
+    member.get_monitor_review.return_value = {
+        "shadow": {"monitor_id": monitor},
+        "objective": "private",
+        "recommendations": [{"action": "request_data", "note": "private"}],
+    }
+    original = {"id": 17, "starts": "nothing", "name": f"reviewer {path.name}"}
+    member.create_agent.side_effect = lambda data: (
+        data | {"id": 18, "key": "scoped", "starts": "nothing"}
+    )
+    current = Mock()
+    current.get_agent.side_effect = lambda: (
+        original
+        if (path / "reviewer").read_text() == "old"
+        else member.create_agent.call_args.args[0] | {"id": 18, "starts": "nothing"}
+    )
+    monkeypatch.setattr(launcher, "Client", Mock(return_value=nullcontext(current)))
+    monkeypatch.setattr(launcher, "account", lambda: nullcontext(member))
+    monkeypatch.setattr("builtins.input", lambda question: rid)
+    monkeypatch.setattr(sys, "argv", ["trial", "reviewer", "--blind"])
+    launcher.main()
+    body = member.create_agent.call_args.args[0]
+    member.revoke_agent.assert_called_once_with("17")
+    assert body["blind_review"]["review_id"] == rid
+    assert "private" not in json.dumps(body)
+    assert "flow" in body["blind_review"]["objective"]
+    assert launcher.PROTOCOL in body["blind_review"]["constraints"]
+    assert (path / "reviewer.id").read_text() == "18"
+    assert (path / "reviewer").read_text() == "scoped"
+    role, prompt = launcher.session.call_args.args
+    assert role == "reviewer" and f"Inspect {rid}." in prompt
+    assert "private" not in prompt and "read_library" not in prompt
+    assert "expected_revision" in prompt
+    assert set(launcher.tools("reviewer")) == {
+        "get_monitor_review",
+        "get_graph_run",
+        "get_graph_run_recording",
+        "get_values",
+        "get_monitor_alarms",
+        "recommend_monitor_action",
+    }
+    current.get_agent.side_effect = None
+    current.get_agent.return_value = original
+    launcher.session.reset_mock()
+    with pytest.raises(ValueError, match="reviewer"):
+        launcher.main()
+    launcher.session.assert_not_called()
+    member.create_agent.assert_called_once()
+
+
 def test_designer_has_operational_guidance(launcher, monkeypatch):
     (launcher.DIRECTIONS / "DESIGNER.md").write_text("Operator task.")
     monkeypatch.setattr(sys, "argv", ["trial", "designer"])

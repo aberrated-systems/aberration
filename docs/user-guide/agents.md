@@ -11,9 +11,11 @@ Under **Settings → Account → Agents** (requires **Manage members**), create 
 
 ## Permissions and guardrails
 
-Agent keys hold no member role. Every key can inspect catalogue devices, readings, statistical profiles, measurements, monitors, evidence, alarms, component library items, saved graphs and Dojo datasets (except [hidden holdout labels](dojo.md#holdout-labels-for-agent-evaluation)); write, compile and replay components and multi-node graphs; propose dataset labels; request component reviews; and reply to chats assigned to it.
+Agent keys hold no member role. A key created in Settings can inspect catalogue devices, readings, statistical profiles, measurements, monitors, evidence, alarms, component library items, saved graphs and Dojo datasets (except [hidden holdout labels](dojo.md#holdout-labels-for-agent-evaluation)). It can write, compile and replay components and multi-node graphs, propose dataset labels, request component reviews and reply to chats assigned to it.
 
-Monitor startup rights are configured per key and can be updated at any time:
+For an independent assessment, issue a [blind review key](../reference/backend-api.md#blind-review) through the API. It can inspect one comparison and record one recommendation before seeing the designer's conclusions. Its scope is fixed.
+
+For ordinary keys, members can change the monitor startup grant at any time.
 
 | Grant | API value | Permitted monitor actions |
 | --- | --- | --- |
@@ -184,16 +186,32 @@ with Client() as client:
 
     baseline = client.get_saved_graph("baseline")["graph"]
     comparison = client.replay_graph_run(run_id, {"graph": baseline})
-    other = client.get_graph_run(comparison["run_id"])
-    assert saved["inputs_digest"] == other["inputs_digest"]
-    print(saved["result"]["coverage"], other["result"]["coverage"])
+    pair = client.compare_graph_runs(run_id, baseline_id=comparison["run_id"])
+    print(pair["differences"], pair["episode_delta"])
 ```
+
+`compare_graph_runs` checks access to both runs and requires the same frozen
+snapshot. A matching CSV digest alone cannot verify the bindings. The episode
+delta is selected minus baseline. A failed or truncated run, no scored time,
+unknown model revisions, or different execution conditions leave it null. Inspect `differences` and
+the two alarm summaries, then use `get_graph_run_recording` for exact ports.
+The counts include unlabelled episodes. They cannot establish a false alarm rate.
 
 The baseline needs the same input IDs, order and widths. Send an empty
 object to repeat the original. Check [the saved run](../reference/backend-api.md#saved-graph-runs)
 for the runtime revision and current label access before making a claim.
 
 ## Compare a replay with a shadow monitor
+
+Use `get_monitor_evidence_window` with a monitor ID, inclusive `start` and
+`end` times with UTC offsets and the replay alarm policy. The newest 50
+observations are shown in order by default. Choose up to 200. Narrow the
+window if `review.complete` is false. The scored fraction divides evaluated
+seconds on this page by the full requested duration, both rounded to the
+scoring clock in milliseconds. It is null for a point
+query. A quiet tick only counts as evidence of silence when `evaluated` is
+true. Check each observation's measurement times against its event and
+storage times, then use `get_values` to inspect the readings.
 
 First check the graph version, settings, bindings and hold policy on
 `get_monitor` against the saved run. Then pass the replay's alarm policy

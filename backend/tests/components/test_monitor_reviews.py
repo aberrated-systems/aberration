@@ -230,6 +230,72 @@ async def test_another_key_reopens_a_review_after_chat_and_evidence_expire(
         assert late.status_code == 409
 
 
+async def test_blind_reviewer_reopens_the_pinned_comparison_and_responds_once(
+    library, handoff
+):
+    request, _ = handoff
+    by = library.headers
+    async with asgi_client(library.app) as client:
+        created = await client.post(REVIEWS, json=request, headers=by["key"])
+        review = created.json()
+        url = f"{REVIEWS}/{review['id']}"
+        brief = {
+            "review_id": review["id"],
+            "objective": "Detect reduced flow.",
+            "constraints": ["Respond within six seconds."],
+        }
+        body = {"name": "Independent", "blind_review": brief}
+        refused = await client.post(
+            "/v1/agents", json=body | {"starts": "live"}, headers=by["admin"]
+        )
+        assert refused.status_code == 422
+        response = await client.post("/v1/agents", json=body, headers=by["admin"])
+        assert response.status_code == 201, response.text
+        key = response.json()
+        blind = {"Authorization": f"Bearer {key['key']}"}
+        me = await client.get("/v1/agents/me", headers=blind)
+        assert me.json()["blind_review"] == brief
+        grant = await client.patch(
+            f"/v1/agents/{key['id']}", json={"starts": "shadow"}, headers=by["admin"]
+        )
+        assert grant.status_code == 422
+        for side in ("selected", "baseline"):
+            path = f"{PATH}/graph-runs/{review[side]['run_id']}"
+            full = (await client.get(path, headers=by["key"])).json()
+            opened = (await client.get(path, headers=blind)).json()
+            assert opened["inputs_digest"] == review["inputs_digest"]
+            assert opened["result"]["coverage"] == full["result"]["coverage"]
+            assert "title" not in opened["graph"]
+            assert opened["result"]["manifest"]["graph"] == opened["graph"]
+            assert opened["graph"]["nodes"] == full["graph"]["nodes"]
+            assert opened["bindings"] == full["bindings"]
+        view = (await client.get(url, headers=blind)).json()
+        assert view["objective"] == brief["objective"]
+        assert view["cases"][2]["observation"] == review["cases"][2]["observation"]
+        assert "recommendations" not in view
+        note = {
+            "expected_revision": 1,
+            "action": "request_data",
+            "note": "More samples.",
+        }
+        replies = await asyncio.gather(
+            *(
+                client.post(f"{url}/recommendations", headers=blind, json=note)
+                for _ in range(2)
+            )
+        )
+        assert sorted(reply.status_code for reply in replies) == [200, 409]
+        again = await client.post(
+            f"{url}/recommendations",
+            headers=blind,
+            json=note | {"expected_revision": 2},
+        )
+        assert again.status_code == 409
+        reopened = (await client.get(url, headers=blind)).json()
+        assert reopened == (await client.get(url, headers=by["admin"])).json()
+        assert [r["blind"] for r in reopened["recommendations"]] == [False, True]
+
+
 async def test_review_only_accepts_matched_runs_shadow_and_real_cases(
     library, handoff, graph_dataset
 ):

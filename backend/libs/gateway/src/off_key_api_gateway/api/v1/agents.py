@@ -45,9 +45,9 @@ async def create_agent(
 ):
     """Create an agent and its key. Needs `manage_members`.
 
-    The answer carries the key this once. Every key may read, design, test and
-    propose; `starts` allows this one to start monitoring services as well, in
-    `shadow` only or `live`.
+    The answer carries the key this once. Use `blind_review` to restrict the key
+    to assessing one comparison. Other keys may read, design, test and propose.
+    Only those other keys can have a `shadow` or `live` start grant.
     """
     agent, key = await service.create(change, actor)
     return AgentCreated.model_validate(

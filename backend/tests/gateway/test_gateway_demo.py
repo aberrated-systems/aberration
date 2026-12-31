@@ -129,6 +129,7 @@ def test_allowlist_tracks_real_routes_and_excludes_sensitive_reads():
     assert {
         path for method, path in routes() - demo.GUEST_ROUTES if method == "GET"
     } == {
+        "/v1/monitors/{monitor_id}/evidence-window",
         "/v1/monitors/{monitor_id}/alarms",
         "/v1/agents",
         "/v1/agents/me",
@@ -150,6 +151,7 @@ def test_allowlist_tracks_real_routes_and_excludes_sensitive_reads():
         "/v1/components/template",
         "/v1/components/host-models",
         "/v1/components/graph-runs/{run_id}",
+        "/v1/components/graph-runs/{run_id}/comparison",
         "/v1/components/graph-runs/{run_id}/recording",
         "/v1/components/monitor-reviews/{review_id}",
         "/v1/components/{component_id}",

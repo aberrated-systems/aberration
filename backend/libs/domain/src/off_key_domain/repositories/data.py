@@ -465,6 +465,7 @@ class MonitoringEvidenceRepository:
         start: datetime | None,
         end: datetime | None,
         limit: int,
+        with_timestamps: bool = False,
     ) -> AsyncIterator[Mapping[str, Any]]:
         """Stream the latest ticks in event order, plus one to reveal truncation."""
         evidence = MonitoringEvidence
@@ -472,6 +473,7 @@ class MonitoringEvidenceRepository:
         statement = select(
             evidence.timestamp,
             evidence.sequence_number,
+            *((evidence.created, evidence.input_timestamps) if with_timestamps else ()),
             evidence.strategy,
             evidence.scorable,
             evidence.alarm,
