@@ -21,16 +21,19 @@ from .operator import (
     ROOT,
     account,
     check_stack,
+    login_volume,
     revoke,
     run,
     session_metrics,
 )
 from .shadow import evaluate, launcher_client, stream, validate
 
-IMAGE = "aberration-journey-sol:0.167.0"
+VERSION = "0.167.0"
+SEED = 419
+IMAGE = f"{PROJECT}-sol:{VERSION}"
 NETWORK = PROJECT + "_participants"
 PATH = ROOT / "cooling-sol"
-DIRECTIONS = Path.home() / "Downloads" / "aberration-local-journey"
+DIRECTIONS = Path(__file__).with_name("prompts")
 READ = {
     "get_access": set(),
     "get_system_health": set(),
@@ -134,7 +137,7 @@ expected_revision. Limit note to 1000 characters.""",
 
 
 def instructions(role):
-    task = (DIRECTIONS / (role.upper() + ".md")).read_text()
+    task = (DIRECTIONS / (role.upper() + ".txt")).read_text()
     if role == "reviewer" and (PATH / "reviewer.blind").exists():
         return f"{task}\n\n{BLIND_GUIDE}"
     return f"{task}\n\n{USAGE}\n{GUIDE[role]}"
@@ -193,6 +196,7 @@ def command(role, *, offline=False, login=False, interactive=False, discovery=Fa
         "docker",
         "run",
         "--rm",
+        "--pull=never",
         "--log-driver=none",
         "--network",
         NETWORK,
@@ -209,7 +213,7 @@ def command(role, *, offline=False, login=False, interactive=False, discovery=Fa
     if offline:
         base += ["--volume", "/home/participant/.codex"]
     else:
-        volume = (PATH / (role + ".login")).read_text()
+        volume = login_volume(PATH, role)
         base += [
             "--network",
             PROJECT + "_signin",
@@ -377,7 +381,57 @@ def inspect(role, *, discovery=False):
     return data
 
 
+def signed_in(role):
+    marker = PATH / (role + ".login")
+    if not marker.exists() and not marker.is_symlink():
+        if (PATH / (role + ".started")).exists():
+            raise ValueError(f"Restore the original {role} login volume.")
+        return False
+    volume = login_volume(PATH, role)
+    if subprocess.run(
+        ["docker", "volume", "inspect", volume],
+        capture_output=True,
+        timeout=15,
+        check=False,
+    ).returncode:
+        if (PATH / (role + ".started")).exists():
+            raise ValueError(f"Restore the original {role} login volume.")
+        return False
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--log-driver=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--tmpfs=/tmp",
+            "--mount",
+            f"type=volume,source={volume},target=/home/participant/.codex,readonly,volume-nocopy",
+            IMAGE,
+            "login",
+            "status",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    if result.returncode == 0 and "ChatGPT" in output:
+        return True
+    if "Not logged in" in output:
+        return False
+    raise ValueError(f"Cannot verify the {role} ChatGPT login. Check Docker Desktop.")
+
+
 def login(role):
+    if signed_in(role):
+        print(f"The {role} is already signed in with ChatGPT.")
+        return
     network = PROJECT + "_signin"
     nets = subprocess.check_output(
         ["docker", "network", "ls", "--format", "{{.Name}}"], text=True
@@ -401,20 +455,18 @@ def session(role, prompt, *, stage):
         raise ValueError(
             "This participant needs a fresh session or an explicit continuation."
         )
-    status = subprocess.run(
-        command(role, login=True) + ["login", "status"],
-        check=False,
-        text=True,
-        capture_output=True,
-    )
-    if status.returncode or "ChatGPT" not in status.stdout + status.stderr:
-        raise ValueError("Sign in with ChatGPT in the dedicated login volume first.")
+    pending = PATH / "turn.pending"
+    if pending.exists() or (stage != "repair" and (PATH / (stage + ".sent")).exists()):
+        raise ValueError("Check the previous turn with make agent-trial ARGS=metrics.")
+    if not signed_in(role):
+        raise ValueError(f'First run make agent-trial ARGS="login {role}".')
     inspect(role, discovery=discovery)
     cmd = command(role, discovery=discovery) + ["exec", "--skip-git-repo-check"]
     if resume:
         cmd += ["resume", "--last"]
     else:
         marker.touch(exist_ok=False)
+    run.private_write(pending, stage)
     subprocess.run(
         cmd + ["-"],
         input=f"{stage_marker(stage)}\n{prompt}",
@@ -422,6 +474,7 @@ def session(role, prompt, *, stage):
         env=env(role),
         check=True,
     )
+    pending.unlink()
 
 
 def require_protocol():
@@ -429,8 +482,8 @@ def require_protocol():
         raise SystemExit(
             "Send the operator constraints with make agent-trial ARGS=protocol first."
         )
-    if (PATH / "monitor").exists():
-        raise SystemExit("This fixture already has a shadow.")
+    if (PATH / "monitor").exists() or (PATH / "proposal.json").exists():
+        raise SystemExit("A shadow was already confirmed. Check Monitoring.")
 
 
 @contextmanager
@@ -514,9 +567,18 @@ def reviewer_profile():
 
 def blind_reviewer(member, rid):
     """Replace the unused proposal key with a fresh key for this comparison."""
+    from .operator import issue_reviewer
+
     if (PATH / "reviewer.started").exists():
         raise ValueError("The reviewer needs a fresh session.")
     marker = PATH / "reviewer.blind"
+    pending = PATH / "reviewer.pending"
+    pending_id = PATH / "reviewer.pending.id"
+    issuing = PATH / "reviewer.issuing"
+    if any(path.exists() for path in (issuing, pending_id, pending)):
+        raise ValueError(
+            "Reviewer setup was interrupted. Run make agent-trial ARGS=close."
+        )
     brief = {
         "review_id": rid,
         "objective": "Detect a sustained loss of flow at comparable pump speed.",
@@ -529,21 +591,40 @@ def blind_reviewer(member, rid):
         original = reviewer_profile()
         if original["name"] != f"reviewer {PATH.name}" or original.get("blind_review"):
             raise ValueError("Check the original reviewer key.")
-        created = member.create_agent(
-            {"name": f"independent {PATH.name}", "blind_review": brief}
-        )
+        request = {"name": f"independent {PATH.name}", "blind_review": brief}
+        created = issue_reviewer(member, marker, issuing, request)
         try:
+            run.private_write(pending_id, str(created["id"]))
             if created.get("blind_review") != brief or created["starts"] != "nothing":
                 raise ValueError("The server did not restrict the reviewer key.")
-            member.revoke_agent(str(original["id"]))
+            run.private_write(pending, created["key"])
+            issuing.unlink()
         except BaseException:
             member.revoke_agent(str(created["id"]))
+            for path in (issuing, pending_id, pending, marker):
+                path.unlink(missing_ok=True)
             raise
-        (PATH / "reviewer.id").write_text(str(created["id"]))
-        (PATH / "reviewer").write_text(created["key"])
-        run.private_write(marker, rid)
+        member.revoke_agent(str(original["id"]))
+        pending.replace(PATH / "reviewer")
+        pending_id.replace(PATH / "reviewer.id")
     if marker.read_text() != rid or reviewer_profile().get("blind_review") != brief:
         raise ValueError("Check the blind reviewer grant and review ID.")
+
+
+def prepare_trial():
+    with account() as client:
+        if client.list_devices() or PATH.exists():
+            raise ValueError("Use a fresh installation for each experiment.")
+        try:
+            prepare(client, PATH, SEED)
+        except BaseException:
+            revoke(client, PATH)
+            raise
+
+
+def check_tools():
+    surfaces = {"discovery": inspect("designer", discovery=True)}
+    write(PATH, "tools.json", surfaces | {role: inspect(role) for role in EXTRA})
 
 
 def main():
@@ -581,23 +662,16 @@ def main():
         return
     check_stack()
     if args.step == "prepare":
-        with account() as client:
-            if client.list_devices() or PATH.exists():
-                raise ValueError("Use a fresh installation for each experiment.")
-            try:
-                prepare(client, PATH, 419)
-            except BaseException:
-                revoke(client, PATH)
-                raise
+        prepare_trial()
     elif args.step == "tools":
-        surfaces = {"discovery": inspect("designer", discovery=True)}
-        write(PATH, "tools.json", surfaces | {role: inspect(role) for role in EXTRA})
+        check_tools()
     elif args.step == "login":
         if not args.role:
             parser.error("Choose designer or reviewer")
         login(args.role)
     elif args.step == "designer":
         session("designer", instructions("designer"), stage="discovery")
+        (PATH / "discovery.sent").touch(exist_ok=False)
     elif args.step == "protocol":
         marker = PATH / "protocol.sent"
         if marker.exists() or (PATH / "monitor").exists():
@@ -620,6 +694,7 @@ def main():
         shadow()
     elif args.step == "return-window":
         session("designer", return_window(), stage="return-window")
+        (PATH / "return-window.sent").touch(exist_ok=False)
     elif args.step == "reviewer":
         rid = str(UUID(input("Review ID: ").strip()))
         if not args.blind and (PATH / "reviewer.blind").exists():
@@ -632,8 +707,9 @@ def main():
                 blind_reviewer(client, rid)
         prompt = instructions("reviewer")
         if "REVIEW_ID" not in prompt:
-            raise ValueError("Include REVIEW_ID in REVIEWER.md.")
+            raise ValueError("Include REVIEW_ID in REVIEWER.txt.")
         session("reviewer", prompt.replace("REVIEW_ID", rid), stage="reviewer")
+        (PATH / "reviewer.sent").touch(exist_ok=False)
     elif args.step == "close":
         logout_errors = []
         try:
@@ -657,6 +733,7 @@ def main():
             )
         if logout_errors:
             raise logout_errors[0]
+        (PATH / "closed").touch()
 
 
 if __name__ == "__main__":

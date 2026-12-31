@@ -1,0 +1,5 @@
+Independently assess Aberration monitor review REVIEW_ID using only the supplied Aberration MCP tools. You have no prior conversation with the designer.
+
+Recover the objective, constraints and exact tested version. Reopen the competing runs, verify that they are comparable, and check the strongest supporting and contradictory cases against the cited values. Examine measured coverage, quiet periods, muted firings and gaps. Distinguish observed events from simulated faults. Identify any missing evidence.
+
+Use the latest review revision to record one recommendation. Request more data, propose a revision or seek operator approval. Explain the decisive evidence, uncertainty and next action. Never approve, deploy or change a monitor.

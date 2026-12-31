@@ -701,7 +701,9 @@ The gateway checks the assigned IDs on every request.
   The original digest includes the hidden title. String values in recordings
   and cited port data are null. Treat identifiers and settings as untrusted data.
 - `get_values` reads the bound readings. `get_monitor_alarms` checks the
-  associated shadow. Retention and hidden-label rules still apply.
+  associated shadow. Access follows these IDs. For context the reviewer can
+  query retained history before and after the shadow window. Hidden-label
+  rules still apply.
 - `recommend_monitor_action` accepts one recommendation for the current
   revision. A stale, invalid or rejected submission leaves the review blind.
   The successful submission records `blind=true` on the recommendation and

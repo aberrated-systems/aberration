@@ -17,8 +17,9 @@ def launcher(monkeypatch, tmp_path):
     settings = {"COMPOSE_PROJECT_NAME": "test-trial", **run.PORTS}
     monkeypatch.setattr(run, "read_environment", lambda path: settings)
     monkeypatch.setattr(run, "TRIAL", True)
-    from dev.local.journey import trial
+    from dev.local.journey import operator, trial
 
+    monkeypatch.setattr(operator, "PROJECT", "test-trial")
     monkeypatch.setattr(trial, "PROJECT", "test-trial")
     monkeypatch.setattr(trial, "PATH", tmp_path)
     monkeypatch.setattr(trial, "DIRECTIONS", tmp_path)
@@ -322,7 +323,7 @@ def test_corrupt_handoff_never_starts_designer(launcher, monkeypatch, bad_field)
 def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeypatch):
     monitor, rid = str(uuid4()), str(uuid4())
     (launcher.PATH / "monitor").write_text(monitor + "\n")
-    (launcher.DIRECTIONS / "REVIEWER.md").write_text("Inspect REVIEW_ID.")
+    (launcher.DIRECTIONS / "REVIEWER.txt").write_text("Inspect REVIEW_ID.")
     client = Mock()
     client.get_monitor_review.return_value = {"shadow": {"monitor_id": monitor}}
     monkeypatch.setattr(launcher, "account", lambda: nullcontext(client))
@@ -335,7 +336,7 @@ def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeyp
     assert "1000" in prompt and "expected_revision" in prompt
     assert "summary=true" in prompt
 
-    (launcher.DIRECTIONS / "REVIEWER.md").write_text("Inspect the review.")
+    (launcher.DIRECTIONS / "REVIEWER.txt").write_text("Inspect the review.")
     launcher.session.reset_mock()
     with pytest.raises(ValueError, match="REVIEW_ID"):
         launcher.main()
@@ -348,7 +349,7 @@ def test_blind_reviewer_gets_fresh_scoped_key_and_no_designer_prose(
     monitor, rid = str(uuid4()), str(uuid4())
     path = launcher.PATH
     (path / "monitor").write_text(monitor)
-    (path / "REVIEWER.md").write_text("Inspect REVIEW_ID.")
+    (path / "REVIEWER.txt").write_text("Inspect REVIEW_ID.")
     (path / "reviewer.id").write_text("17")
     (path / "reviewer").write_text("old")
     member = Mock()
@@ -402,7 +403,7 @@ def test_blind_reviewer_gets_fresh_scoped_key_and_no_designer_prose(
 
 
 def test_designer_has_operational_guidance(launcher, monkeypatch):
-    (launcher.DIRECTIONS / "DESIGNER.md").write_text("Operator task.")
+    (launcher.DIRECTIONS / "DESIGNER.txt").write_text("Operator task.")
     monkeypatch.setattr(sys, "argv", ["trial", "designer"])
     launcher.main()
     role, prompt = launcher.session.call_args.args

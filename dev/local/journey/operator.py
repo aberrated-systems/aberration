@@ -25,11 +25,12 @@ def check_stack():
     if not __debug__ or SETTINGS.get("LOCAL_JOURNEY_ENABLED") != "true":
         raise RuntimeError("Use a journey installation with Python assertions enabled.")
     run.ensure_local_docker(run.deployment_environment())
-    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with httpx.Client(base_url=BASE, trust_env=False) as http:
-        assert http.get("/health").json()["status"] == "healthy"
-        assert http.get("/ready").json()["status"] == "ready"
-        schema = http.get("/openapi.json").json()
+        for endpoint, expected in (("/health", "healthy"), ("/ready", "ready")):
+            response = http.get(endpoint)
+            if response.status_code != 200 or response.json().get("status") != expected:
+                raise RuntimeError(f"The local API failed its {endpoint} check.")
+        schema = http.get("/openapi.json").raise_for_status().json()
     ops = {
         v["operationId"]
         for item in schema["paths"].values()
@@ -87,30 +88,47 @@ def invitation(email):
     return None
 
 
+def setup_login(http, email):
+    private = ROOT / "member"
+    pending = ROOT / "member.pending"
+
+    def login(password):
+        return http.post("/v1/auth/login", json={"email": email, "password": password})
+
+    if private.exists():
+        return login(private.read_text())
+    if pending.exists():
+        response = login(pending.read_text())
+        if response.status_code != 401:
+            response.raise_for_status()
+            pending.rename(private)
+            return response
+    token = invitation(email)
+    if not token:
+        raise RuntimeError("Run local-bootstrap-admin on a fresh journey project.")
+    if not pending.exists():
+        ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        run.private_write(pending, secrets.token_urlsafe(34) + "Aa5!")
+    password = pending.read_text()
+    http.post(
+        "/v1/auth/accept-invitation",
+        json={"token": token, "password": password},
+    ).raise_for_status()
+    pending.rename(private)
+    return login(password)
+
+
 @contextmanager
 def account(*, interactive=False):
-    email = SETTINGS["SUPERUSER_MAIL"]
-    private = ROOT / "member"
     with httpx.Client(base_url=BASE, trust_env=False, timeout=30) as http:
         if interactive:
             email = input("Local member email: ").strip()
             password = getpass("Local member password: ")
-        elif not private.exists():
-            token = invitation(email)
-            if not token:
-                raise RuntimeError(
-                    "Run local-bootstrap-admin on a fresh journey project."
-                )
-            password = secrets.token_urlsafe(34) + "Aa5!"
-            response = http.post(
-                "/v1/auth/accept-invitation",
-                json={"token": token, "password": password},
+            login = http.post(
+                "/v1/auth/login", json={"email": email, "password": password}
             )
-            response.raise_for_status()
-            run.private_write(private, password)
         else:
-            password = private.read_text()
-        login = http.post("/v1/auth/login", json={"email": email, "password": password})
+            login = setup_login(http, SETTINGS["SUPERUSER_MAIL"])
         login.raise_for_status()
         with Client(BASE, login.json()["access_token"], pause=0.4, http=http) as member:
             yield member
@@ -129,17 +147,55 @@ def provision(member, path):
         run.private_write(path / role, result["key"])
 
 
+def issue_reviewer(member, marker, issuing, request):
+    """Reserve this review before asking for a single-use key response."""
+    try:
+        run.private_write(marker, request["blind_review"]["review_id"])
+        run.private_write(issuing, json.dumps(request))
+    except BaseException:
+        issuing.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        raise
+    try:
+        return member.create_agent(request)
+    except ApiError as exc:
+        if 400 <= exc.status < 500:
+            issuing.unlink()
+            marker.unlink()
+        raise
+
+
+def pending_reviewer(member, path):
+    """Find a replacement whose one-time key response was interrupted."""
+    request = json.loads((path / "reviewer.issuing").read_text())
+    for profile in member.list_agents():
+        if (
+            profile["name"] == request["name"]
+            and profile.get("blind_review") == request["blind_review"]
+        ):
+            return str(profile["id"])
+    return None
+
+
 def revoke(member, path):
     errors = []
-    for role in ["designer", "reviewer", "launcher"]:
+    issuing = path / "reviewer.issuing"
+    for role in ["designer", "reviewer", "reviewer.pending", "launcher"]:
         key = path / role
         id_file = path / (role + ".id")
-        if not key.exists() and not id_file.exists():
-            continue
         try:
-            if id_file.exists():
-                member.revoke_agent(id_file.read_text().strip())
-                id_file.unlink(missing_ok=True)
+            agent_id = id_file.read_text().strip() if id_file.exists() else None
+            if role == "reviewer.pending" and issuing.exists() and not agent_id:
+                agent_id = pending_reviewer(member, path)
+            if agent_id:
+                try:
+                    member.revoke_agent(agent_id)
+                except ApiError as exc:
+                    if exc.status != 404 or exc.detail != "Agent not found":
+                        raise
+            if role == "reviewer.pending":
+                issuing.unlink(missing_ok=True)
+            id_file.unlink(missing_ok=True)
             key.unlink(missing_ok=True)
         except (OSError, ApiError, httpx.HTTPError) as exc:
             errors.append((role, exc))
@@ -181,14 +237,22 @@ def probe(path):
     return results
 
 
-def session_metrics(path, role, environment):
-    """Return only aggregates from the single rollout in this role's trial volume."""
+def login_volume(path, role):
     marker = path / (role + ".login")
     if marker.is_symlink() or not marker.is_file():
-        return {"available": False, "reason": "No trial login"}
-    volume = marker.read_text().strip()
+        raise ValueError("No trial login volume")
+    volume = marker.read_text()
     if not re.fullmatch(re.escape(f"{PROJECT}-{role}-") + "[0-9a-f]{32}", volume):
-        return {"available": False, "reason": "Unexpected trial volume"}
+        raise ValueError("Unexpected trial volume")
+    return volume
+
+
+def session_metrics(path, role, environment):
+    """Return only aggregates from the single rollout in this role's trial volume."""
+    try:
+        volume = login_volume(path, role)
+    except ValueError:
+        return {"available": False, "reason": "Missing or unexpected trial volume"}
     reader = """
 import sys
 from pathlib import Path
