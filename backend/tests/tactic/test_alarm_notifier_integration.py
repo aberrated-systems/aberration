@@ -33,7 +33,7 @@ DOCUMENT = SystemDocument(
         }
     ],
 )
-AT = datetime(2026, 12, 13, 12, tzinfo=UTC)
+AT = datetime.now(UTC) - timedelta(hours=1)
 
 
 def raised(seconds: int, **fields) -> dict:
@@ -144,7 +144,7 @@ async def test_an_alarm_recorded_by_hand_is_queued_like_a_monitors(sessions):
     assert await queued(sessions) == [alarm.alarm_id]
 
     outbox = Outbox()
-    await AlarmNotifier(sessions=sessions, send=outbox).notify()
+    assert await AlarmNotifier(sessions=sessions, send=outbox).notify() == 1
     [(alarms, _)] = outbox.sent
     assert [(item.alarm_id, item.monitor_id) for item in alarms] == [
         (alarm.alarm_id, None)
