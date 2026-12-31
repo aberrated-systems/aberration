@@ -631,7 +631,7 @@ class MonitorReviewRef(Args):
     review_id: str
     summary: bool = Field(
         default=False,
-        description="Only the ID, revision, latest action and decision outcome.",
+        description="ID and revision. After disclosure, latest action and outcome too.",
     )
 
 
@@ -653,6 +653,8 @@ async def get_monitor_review(api: Api, args: MonitorReviewRef):
     review = await api.get(f"/v1/components/monitor-reviews/{_segment(args.review_id)}")
     if not args.summary:
         return review
+    if "recommendations" not in review:
+        return {"id": review["id"], "revision": review["revision"]}
     return {
         "id": review["id"],
         "revision": review["revision"],

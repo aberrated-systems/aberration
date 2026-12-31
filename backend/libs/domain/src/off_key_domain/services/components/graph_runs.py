@@ -46,6 +46,10 @@ class GraphRunAccess:
     caller: User | Agent
     may_use_dojo: bool
 
+    @property
+    def blind_review(self) -> dict[str, Any] | None:
+        return self.caller.blind_review if isinstance(self.caller, Agent) else None
+
     def check_dataset(self, dataset_id: str | None) -> None:
         if dataset_id is not None and not self.may_use_dojo:
             raise ForbiddenError("A dataset replay needs the use_dojo permission.")
@@ -53,6 +57,15 @@ class GraphRunAccess:
 
 def inputs_digest(csv: str) -> str:
     return "sha256:" + sha256(csv.encode()).hexdigest()
+
+
+def observed_values(value: Any) -> Any:
+    """Keep measured values without a component's free-text explanations."""
+    if isinstance(value, dict):
+        return {key: observed_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [observed_values(item) for item in value]
+    return None if isinstance(value, str) else value
 
 
 def freeze_inputs(
@@ -158,7 +171,7 @@ async def run_view(
     run: GraphRun,
     snapshot: GraphRunSnapshot,
 ) -> GraphRunView:
-    return GraphRunView(
+    view = GraphRunView(
         id=run.id,
         source_run_id=run.source_run_id,
         graph=run.graph,
@@ -175,6 +188,16 @@ async def run_view(
             session, caller, GraphReplayView.model_validate(run.result)
         ),
     )
+    if isinstance(caller, Agent) and caller.blind_review is not None:
+        view.requested_by = ""
+        view.graph = {key: item for key, item in view.graph.items() if key != "title"}
+        result = view.result
+        result.manifest = result.manifest.model_copy(update={"graph": view.graph})
+        for firing in result.fired:
+            firing.reason = ""
+        if result.failure:
+            result.failure.reason = ""
+    return view
 
 
 def _chunk(run_id: str, ticks: list[dict[str, Any]]) -> GraphRunChunk:

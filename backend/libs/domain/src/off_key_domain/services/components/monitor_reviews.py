@@ -20,6 +20,7 @@ from off_key_core.schemas.components import (
     GraphRecordingQuery,
 )
 from off_key_core.schemas.monitor_reviews import (
+    BlindMonitorReview,
     MonitorDecision,
     MonitorRecommendation,
     MonitorReviewCreate,
@@ -41,7 +42,7 @@ from ..alarm_review import review_monitor
 from ..data import CatalogueDataService
 from ..dojo.labels import dataset_row, dataset_series, labels_hidden
 from ..orchestration.radar import RadarOrchestrationService
-from .graph_runs import PAGE_BYTES, GraphRunAccess, read_recording
+from .graph_runs import PAGE_BYTES, GraphRunAccess, observed_values, read_recording
 from .library import ComponentLibrary
 
 
@@ -100,7 +101,17 @@ def _recommendation(
         action=request.action,
         note=request.note,
         author=_author(caller),
+        blind=isinstance(caller, Agent) and caller.blind_review is not None,
         created_at=datetime.now(UTC),
+    )
+
+
+def _responded(access: GraphRunAccess, review: MonitorReviewView) -> bool:
+    return any(
+        entry.blind
+        and entry.author.kind == "agent"
+        and entry.author.id == access.caller.id
+        for entry in review.recommendations
     )
 
 
@@ -363,8 +374,27 @@ class MonitorReviews:
             raise NotFoundError("Monitor review not found.") from None
         return row
 
-    async def get(self, access: GraphRunAccess, review_id: str) -> MonitorReviewView:
-        return _view(await self._load(access, review_id))
+    async def get(
+        self, access: GraphRunAccess, review_id: str
+    ) -> MonitorReviewView | BlindMonitorReview:
+        row = await self._load(access, review_id)
+        review = _view(row)
+        brief = access.blind_review
+        if brief is None or _responded(access, review):
+            return review
+        return BlindMonitorReview.model_validate(
+            row.evidence
+            | {
+                "objective": brief["objective"],
+                "constraints": brief["constraints"],
+                "id": row.id,
+                "revision": review.revision,
+                "cases": [
+                    case | {"values": observed_values(case["values"])}
+                    for case in row.evidence["cases"]
+                ],
+            }
+        )
 
     async def update(
         self,
@@ -398,6 +428,8 @@ class MonitorReviews:
                 created_at=datetime.now(UTC),
             ).model_dump(mode="json")
         else:
+            if access.blind_review is not None and _responded(access, review):
+                raise ConflictError("This key has already recorded its recommendation.")
             if len(review.recommendations) >= 20:
                 raise ConflictError(
                     "This review has 20 recommendations. Open a new review."

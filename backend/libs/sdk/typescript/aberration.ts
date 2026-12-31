@@ -16,6 +16,7 @@ export type AccessToken = {
 export type AgentCreate = {
   name: string;
   starts?: AgentStarts;
+  blind_review?: BlindReview | null;
 };
 
 export type AgentCreated = {
@@ -23,6 +24,7 @@ export type AgentCreated = {
   name: string;
   key_hint: string;
   starts: AgentStarts;
+  blind_review?: BlindReview | null;
   created_by: string | null;
   created_at: string;
   key: string;
@@ -33,6 +35,7 @@ export type AgentProfile = {
   name: string;
   key_hint: string;
   starts: AgentStarts;
+  blind_review?: BlindReview | null;
   created_by: string | null;
   created_at: string;
 };
@@ -192,6 +195,31 @@ export type Autocorrelation = {
   seasons: Array<Season>;
 };
 
+export type BlindMonitorReview = {
+  objective: string;
+  constraints: Array<string>;
+  version_digest: string;
+  dataset_id: string | null;
+  inputs_digest: string;
+  bindings: Record<string, Array<string>>;
+  max_stale_ms: number | null;
+  fuel: number;
+  selected: ReviewedRun;
+  baseline: ReviewedRun;
+  shadow_start: string;
+  shadow_end: string;
+  shadow: MonitorAlarmReview;
+  id: string;
+  revision: number;
+  cases: Array<CitedObservation>;
+};
+
+export type BlindReview = {
+  review_id: string;
+  objective: string;
+  constraints: Array<string>;
+};
+
 export type BrokerReconnect = {
   broker_id: string;
 };
@@ -249,6 +277,14 @@ export type ChoicesPart = {
   type?: "choices";
   question: string;
   options: Array<string>;
+};
+
+export type CitedObservation = {
+  source: "selected" | "baseline" | "shadow";
+  time_ms: number;
+  ports: Array<string> | null;
+  values: Record<string, unknown> | null;
+  observation: ShadowObservation | null;
 };
 
 export type CollectionDiagnosis = {
@@ -1223,7 +1259,6 @@ export type MonitorReviewCreate = {
 export type MonitorReviewView = {
   objective: string;
   constraints: Array<string>;
-  protocol: string;
   version_digest: string;
   dataset_id: string | null;
   inputs_digest: string;
@@ -1235,6 +1270,7 @@ export type MonitorReviewView = {
   shadow_start: string;
   shadow_end: string;
   shadow: MonitorAlarmReview;
+  protocol: string;
   cases: Array<RecordedCase>;
   id: string;
   revision: number;
@@ -1464,6 +1500,7 @@ export type RecordedRecommendation = {
   note: string;
   author: ReviewAuthor;
   created_at: string;
+  blind: boolean;
 };
 
 export type RecordingPreview = {
@@ -2467,11 +2504,12 @@ export class Client {
   }
 
   /**
-   * Reopen the original evidence, recommendations and any member decision.
+   * Reopen the evidence. Blind reviewers see the member's brief and observations
+   * until they submit their recommendation. Other callers see the full record.
    *
    * `GET /v1/components/monitor-reviews/{review_id}` · agent keys: any
    */
-  get_monitor_review(review_id: string): Promise<MonitorReviewView> {
+  get_monitor_review(review_id: string): Promise<MonitorReviewView | BlindMonitorReview> {
     return this.call("GET", `/v1/components/monitor-reviews/${segment(review_id)}`);
   }
 
@@ -3118,9 +3156,9 @@ export class Client {
   /**
    * Create an agent and its key. Needs `manage_members`.
    *
-   * The answer carries the key this once. Every key may read, design, test and
-   * propose; `starts` allows this one to start monitoring services as well, in
-   * `shadow` only or `live`.
+   * The answer carries the key this once. Use `blind_review` to restrict the key
+   * to assessing one comparison. Other keys may read, design, test and propose.
+   * Only those other keys can have a `shadow` or `live` start grant.
    *
    * `POST /v1/agents` · members only, not agent keys
    */

@@ -8,7 +8,7 @@ from off_key_core.schemas.agents import AgentCreate, AgentUpdate
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...errors import ConflictError, NotFoundError
+from ...errors import ConflictError, NotFoundError, ValidationError
 
 MAX_AGENTS = 50
 
@@ -50,11 +50,15 @@ class AgentService:
             key_hash=agent_key_digest(key),
             key_hint=agent_key_hint(key),
             starts=change.starts,
+            blind_review=change.blind_review.model_dump()
+            if change.blind_review
+            else None,
             created_by=actor.email,
         )
         self.session.add(agent)
         await self.session.flush()
-        self.session.add(AgentOwner(agent_id=agent.id, member_id=actor.id))
+        if change.blind_review is None:
+            self.session.add(AgentOwner(agent_id=agent.id, member_id=actor.id))
         await self.session.commit()
         await self.session.refresh(agent)
         log_security_event(
@@ -66,6 +70,8 @@ class AgentService:
 
     async def update(self, agent_id: int, change: AgentUpdate, actor: User) -> Agent:
         agent = await self._get(agent_id)
+        if agent.blind_review is not None:
+            raise ValidationError("A blind review key cannot change its grant.")
         agent.starts = change.starts
         await self.session.commit()
         await self.session.refresh(agent)

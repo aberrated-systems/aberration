@@ -1,6 +1,7 @@
 """Agents that sign in with a key in place of a password."""
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     DateTime,
@@ -16,6 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from .base import Base
+from .dojo import document
 
 
 class HostedAgent(Base):
@@ -57,8 +59,7 @@ class Agent(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     key_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     key_hint: Mapped[str] = mapped_column(Text, nullable=False)
-    # Every key designs, tests and proposes. What it may start is allowed per
-    # key: nothing, services in shadow, or live ones as well (AgentStarts).
+    blind_review: Mapped[dict[str, Any] | None] = mapped_column(document())
     starts: Mapped[str] = mapped_column(
         Text, nullable=False, default="nothing", server_default=text("'nothing'")
     )

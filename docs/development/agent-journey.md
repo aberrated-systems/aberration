@@ -111,7 +111,8 @@ For the designer after discovery it also calls `get_graph_template`, `validate_g
 return through Code Mode. Neither preflight contacts a model or runs a
 graph in Aberration.
 
-Both roles can read the library, telemetry, replays, monitors and reviews.
+In the original 001C trial both roles can read the library, telemetry,
+replays, monitors and reviews.
 Only the designer's client offers component writing, graph templates,
 validation, replay and review creation. The reviewer's only write is
 `recommend_monitor_action`. Both keys have the same proposal permissions
@@ -161,7 +162,9 @@ stop and mark any such run assisted.
    reopen the records because temporary Code Mode values may be gone.
    Keep the expected behavior and evaluation.json private.
 6. Run `make agent-trial ARGS="login reviewer"` and sign in separately.
-   Run `make agent-trial ARGS=reviewer` and enter only the review ID.
+   For the original 001C comparison run `make agent-trial ARGS=reviewer`.
+   For an [independent assessment](#blind-review) use
+   `make agent-trial ARGS="reviewer --blind"` instead. Enter only the review ID.
    The new session receives REVIEWER.md with that substitution and short
    guidance on tool use, the review revision and the note length limit.
    It can check the revision with `get_monitor_review(summary=true)` and
@@ -170,6 +173,24 @@ stop and mark any such run assisted.
 7. Use `LOCAL_MODEL_TRIAL=1 make test-agent-journey ARGS="--review REVIEW_ID"`
    to inspect the review separately. For a member login, use the same prefix
    with `ARGS=--invite-operator` and open Mailpit on port 8036.
+
+### Blind review
+
+Choose the review mode before the reviewer starts. For `reviewer --blind`
+the launcher checks the shadow ID, exchanges the unused proposal key for a
+[key restricted to this review](../reference/backend-api.md#blind-review)
+and checks the actual key and brief before starting the dedicated session.
+The operator supplies the same cooling objective and limits given to the
+designer. The session gets six tools for reading the comparison, both
+pinned runs and their recordings, shadow alarms and measurement values,
+and submitting one recommendation.
+
+The server withholds the designer's explanations, stances and recommendation,
+including on summary reads. A successful recommendation records `blind=true`
+and reveals the full review. Compare that action with the first designer
+action on the same review ID and version digest. Inspect both notes for
+differences in the evidence they cite. If there is no blind response, record
+the result as missing. Keep the 001C control separate.
 
 ## Stop safely
 

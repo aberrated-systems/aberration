@@ -38,9 +38,11 @@ class AccessToken(TypedDict):
 class AgentCreate(TypedDict):
     name: str
     # What the key may start without a member: `nothing`, services in `shadow`, which
-    # record the alarms they would raise and raise none, or `live` services as well.
-    # Every key may read, design, test and propose.
+    # record the alarms they would raise and raise none, or `live` services as well. A
+    # blind review key must start nothing.
     starts: NotRequired[AgentStarts]
+    # Restrict this key to one review and a single recommendation.
+    blind_review: NotRequired[BlindReview | None]
 
 
 class AgentCreated(TypedDict):
@@ -49,9 +51,10 @@ class AgentCreated(TypedDict):
     # The last characters of the key.
     key_hint: str
     # What the key may start without a member: `nothing`, services in `shadow`, which
-    # record the alarms they would raise and raise none, or `live` services as well.
-    # Every key may read, design, test and propose.
+    # record the alarms they would raise and raise none, or `live` services as well. A
+    # blind review key must start nothing.
     starts: AgentStarts
+    blind_review: NotRequired[BlindReview | None]
     # The member who created the key.
     created_by: str | None
     created_at: str
@@ -68,9 +71,10 @@ class AgentProfile(TypedDict):
     # The last characters of the key.
     key_hint: str
     # What the key may start without a member: `nothing`, services in `shadow`, which
-    # record the alarms they would raise and raise none, or `live` services as well.
-    # Every key may read, design, test and propose.
+    # record the alarms they would raise and raise none, or `live` services as well. A
+    # blind review key must start nothing.
     starts: AgentStarts
+    blind_review: NotRequired[BlindReview | None]
     # The member who created the key.
     created_by: str | None
     created_at: str
@@ -82,8 +86,8 @@ type AgentStarts = Literal["nothing", "shadow", "live"]
 
 class AgentUpdate(TypedDict):
     # What the key may start without a member: `nothing`, services in `shadow`, which
-    # record the alarms they would raise and raise none, or `live` services as well.
-    # Every key may read, design, test and propose.
+    # record the alarms they would raise and raise none, or `live` services as well. A
+    # blind review key must start nothing.
     starts: AgentStarts
 
 
@@ -311,6 +315,37 @@ class Autocorrelation(TypedDict):
     seasons: list[Season]
 
 
+class BlindMonitorReview(TypedDict):
+    """The member's brief and observations, without any conclusions."""
+
+    objective: str
+    constraints: list[str]
+    # Digest of graph, ordered readings, hold policy and fuel.
+    version_digest: str
+    dataset_id: str | None
+    inputs_digest: str
+    bindings: dict[str, list[str]]
+    max_stale_ms: int | None
+    fuel: int
+    selected: ReviewedRun
+    baseline: ReviewedRun
+    shadow_start: str
+    shadow_end: str
+    shadow: MonitorAlarmReview
+    id: str
+    revision: int
+    cases: list[CitedObservation]
+
+
+class BlindReview(TypedDict):
+    """The member's brief for one independent assessment."""
+
+    review_id: str
+    # Use 1 to 1000 characters.
+    objective: str
+    constraints: list[str]
+
+
 class BrokerReconnect(TypedDict):
     broker_id: str
 
@@ -390,6 +425,14 @@ class ChoicesPart(TypedDict):
     question: str
     # What the member can tap.
     options: list[str]
+
+
+class CitedObservation(TypedDict):
+    source: Literal["selected", "baseline", "shadow"]
+    time_ms: int
+    ports: list[str] | None
+    values: dict[str, Any] | None
+    observation: ShadowObservation | None
 
 
 class CollectionDiagnosis(TypedDict):
@@ -1743,7 +1786,6 @@ class MonitorReviewCreate(TypedDict):
 class MonitorReviewView(TypedDict):
     objective: str
     constraints: list[str]
-    protocol: str
     # Digest of graph, ordered readings, hold policy and fuel.
     version_digest: str
     dataset_id: str | None
@@ -1756,6 +1798,7 @@ class MonitorReviewView(TypedDict):
     shadow_start: str
     shadow_end: str
     shadow: MonitorAlarmReview
+    protocol: str
     cases: list[RecordedCase]
     id: str
     revision: int
@@ -2082,6 +2125,8 @@ class RecordedRecommendation(TypedDict):
     note: str
     author: ReviewAuthor
     created_at: str
+    # Recorded with an independent reviewer key before disclosure.
+    blind: bool
 
 
 class RecordingPreview(TypedDict):
@@ -3172,8 +3217,11 @@ class Operations:
         """
         return self._call("POST", "/v1/components/monitor-reviews", body=body)
 
-    def get_monitor_review(self, review_id: str) -> MonitorReviewView:
-        """Reopen the original evidence, recommendations and any member decision.
+    def get_monitor_review(
+        self, review_id: str
+    ) -> MonitorReviewView | BlindMonitorReview:
+        """Reopen the evidence. Blind reviewers see the member's brief and observations
+        until they submit their recommendation. Other callers see the full record.
 
         `GET /v1/components/monitor-reviews/{review_id}` · agent keys: any
         """
@@ -3811,9 +3859,9 @@ class Operations:
     def create_agent(self, body: AgentCreate) -> AgentCreated:
         """Create an agent and its key. Needs `manage_members`.
 
-        The answer carries the key this once. Every key may read, design, test and
-        propose; `starts` allows this one to start monitoring services as well, in
-        `shadow` only or `live`.
+        The answer carries the key this once. Use `blind_review` to restrict the key
+        to assessing one comparison. Other keys may read, design, test and propose.
+        Only those other keys can have a `shadow` or `live` start grant.
 
         `POST /v1/agents` · members only, not agent keys
         """

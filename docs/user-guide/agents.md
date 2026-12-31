@@ -11,9 +11,11 @@ Under **Settings → Account → Agents** (requires **Manage members**), create 
 
 ## Permissions and guardrails
 
-Agent keys hold no member role. Every key can inspect catalogue devices, readings, statistical profiles, measurements, monitors, evidence, alarms, component library items, saved graphs and Dojo datasets (except [hidden holdout labels](dojo.md#holdout-labels-for-agent-evaluation)); write, compile and replay components and multi-node graphs; propose dataset labels; request component reviews; and reply to chats assigned to it.
+Agent keys hold no member role. A key created in Settings can inspect catalogue devices, readings, statistical profiles, measurements, monitors, evidence, alarms, component library items, saved graphs and Dojo datasets (except [hidden holdout labels](dojo.md#holdout-labels-for-agent-evaluation)). It can write, compile and replay components and multi-node graphs, propose dataset labels, request component reviews and reply to chats assigned to it.
 
-Monitor startup rights are configured per key and can be updated at any time:
+For an independent assessment, issue a [blind review key](../reference/backend-api.md#blind-review) through the API. It can inspect one comparison and record one recommendation before seeing the designer's conclusions. Its scope is fixed.
+
+For ordinary keys, members can change the monitor startup grant at any time.
 
 | Grant | API value | Permitted monitor actions |
 | --- | --- | --- |

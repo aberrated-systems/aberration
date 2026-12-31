@@ -15,8 +15,8 @@ PostgreSQL and TimescaleDB tables, relationships and time-series storage rules b
 | --- | --- | --- |
 | `users` | `id` | Member accounts, password hashes, assigned role, active status and session version |
 | `member_roles` | `id` | Built-in (`admin`, `user`) and custom roles with their granted permissions |
-| `agents` | `id` | Agent keys (`offkey_…`): unique case-insensitive `name`, key SHA-256 digest, trailing hint, monitor-start grant (`nothing`, `shadow`, `live`) and creator |
-| `agent_owners` | `agent_id` | Member creator linkage for an agent key |
+| `agents` | `id` | Agent keys (`offkey_…`) with unique case-insensitive `name`, key SHA-256 digest, trailing hint, monitor-start grant (`nothing`, `shadow`, `live`), creator and optional [blind review](backend-api.md#blind-review) scope and brief |
+| `agent_owners` | `agent_id` | Member creator linkage for keys that can receive chats |
 | `hosted_agents` | `agent_id` | Identifies the internal server-run chat assistant agent record (holds no external bearer key) |
 | `telemetry` | `(reading_id, timestamp)` | Recorded time-series values (`value` float, `value_bool` boolean, `value_text` string/identifier) with canonical event `timestamp`, server `received_at` and monotonic commit-order `log_seq` |
 | `services` | `id` | Monitor records: watched inputs, launch configuration (including pinned `component_graph`), desired lifecycle state and operational health projection |

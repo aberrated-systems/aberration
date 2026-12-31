@@ -51,6 +51,14 @@ class Recommendation(_Body):
     note: Text
 
 
+class BlindReview(_Body):
+    """The member's brief for one independent assessment."""
+
+    review_id: Identifier
+    objective: Text
+    constraints: list[Text] = Field(max_length=8)
+
+
 class MonitorReviewCreate(_Body):
     objective: Text
     constraints: list[Text] = Field(
@@ -94,6 +102,10 @@ class ReviewAuthor(BaseModel):
 class RecordedRecommendation(Recommendation):
     author: ReviewAuthor
     created_at: datetime
+    blind: bool = Field(
+        default=False,
+        description="Recorded with an independent reviewer key before disclosure.",
+    )
 
 
 class RecordedDecision(MonitorDecision):
@@ -127,10 +139,9 @@ class ReviewedRun(BaseModel):
     episodes_per_day: float | None
 
 
-class MonitorReviewEvidence(BaseModel):
+class _Comparison(BaseModel):
     objective: str
     constraints: list[str]
-    protocol: str
     version_digest: str = Field(
         description="Digest of graph, ordered readings, hold policy and fuel."
     )
@@ -144,6 +155,26 @@ class MonitorReviewEvidence(BaseModel):
     shadow_start: datetime
     shadow_end: datetime
     shadow: MonitorAlarmReview
+
+
+class CitedObservation(BaseModel):
+    source: Literal["selected", "baseline", "shadow"]
+    time_ms: int
+    ports: list[str] | None
+    values: dict[str, Any] | None
+    observation: ShadowObservation | None
+
+
+class BlindMonitorReview(_Comparison):
+    """The member's brief and observations, without any conclusions."""
+
+    id: str
+    revision: int
+    cases: list[CitedObservation]
+
+
+class MonitorReviewEvidence(_Comparison):
+    protocol: str
     cases: list[RecordedCase]
 
 

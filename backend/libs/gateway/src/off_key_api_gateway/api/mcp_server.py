@@ -35,6 +35,15 @@ MCP_PATH = "/v1/mcp"
 
 
 def _offered(tool: Tool, agent: AgentProfile) -> bool:
+    if agent.blind_review is not None:
+        return tool.name in {
+            "get_monitor_review",
+            "get_graph_run",
+            "get_graph_run_recording",
+            "get_monitor_alarms",
+            "get_values",
+            "recommend_monitor_action",
+        }
     return agent.starts != AgentStarts.nothing or not tool.starts
 
 
@@ -113,6 +122,8 @@ async def _call_tool(
     if tool is None:
         return _answer(error=f"There is no tool called {params.name}")
     if not _offered(tool, state.api.agent):
+        if state.api.agent.blind_review is not None:
+            return _answer(error="This key can only assess its assigned review.")
         return _answer(
             error=f"This key may not start monitors, so {params.name} is not offered "
             "to it. Save the graph with save_graph and share it in the "

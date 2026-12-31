@@ -32,7 +32,7 @@ class AgentStarts(StrEnum):
 
 
 OPEN_TO_AGENTS = {AGENT_ACCESS: AgentAccess.any_key.value}
-"""`openapi_extra` of a route every key may call."""
+"""`openapi_extra` of a route ordinary keys may call."""
 STARTS_SERVICES = {AGENT_ACCESS: AgentAccess.start.value}
 """`openapi_extra` of a route only a key that may start services may call,
 in shadow or live."""

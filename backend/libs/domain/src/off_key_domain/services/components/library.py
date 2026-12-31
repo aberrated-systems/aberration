@@ -712,7 +712,11 @@ class ComponentLibrary:
         self, access: graph_runs.GraphRunAccess, run_id: str, query: GraphRecordingQuery
     ) -> GraphRecordingPage:
         run, _ = await self.require_graph_run(access, run_id)
-        return await graph_runs.read_recording(self.session, run, query)
+        page = await graph_runs.read_recording(self.session, run, query)
+        if access.blind_review is not None:
+            for tick in page.ticks:
+                tick.ports = graph_runs.observed_values(tick.ports)
+        return page
 
     async def replay_graph_run(
         self, access: graph_runs.GraphRunAccess, run_id: str, request: GraphRunReplay
