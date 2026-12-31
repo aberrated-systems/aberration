@@ -523,3 +523,34 @@ def test_shadow_rejects_inline_csv_with_valid_lane_bindings(
         result["manifest"]["source"] = "inline" if name == role else "history"
     with pytest.raises(ValueError, match="telemetry"):
         validate(starter, ids, ["a", "b"])
+
+
+def test_optional_evidence_tools_preserve_the_control_and_blind_surfaces(
+    launcher, monkeypatch, capsys
+):
+    from dev.local.journey.metrics import TOOLS as measured
+
+    (launcher.DIRECTIONS / "DESIGNER.txt").write_text("Inspect the data.")
+    designer = set(launcher.tools("designer"))
+    reviewer = set(launcher.tools("reviewer"))
+    assert (len(designer), len(reviewer)) == (25, 18)
+    monkeypatch.setattr(sys, "argv", ["trial", "designer", "--evidence"])
+    launcher.main()
+    additions = {"compare_graph_runs", "get_monitor_evidence_window"}
+    assert additions <= measured
+    assert set(launcher.tools("designer")) == designer | additions
+    assert set(launcher.tools("reviewer")) == reviewer | additions
+    for name in additions:
+        assert not TOOLS[name].changes
+        assert (
+            launcher.tools("designer")[name]
+            <= TOOLS[name].arguments.model_fields.keys()
+        )
+    assert len(launcher.tools("designer", discovery=True)) == 20
+    (launcher.PATH / "reviewer.blind").write_text("assigned")
+    assert additions.isdisjoint(launcher.tools("reviewer"))
+    (launcher.PATH / "designer.started").touch()
+    with pytest.raises(SystemExit) as exc:
+        launcher.main()
+    assert exc.value.code == 2
+    assert "before the first designer turn" in capsys.readouterr().err

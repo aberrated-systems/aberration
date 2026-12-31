@@ -444,6 +444,11 @@ def main():
     if not run.TRIAL or not __debug__:
         raise SystemExit("Use make agent-trial with Python assertions enabled.")
     step = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if step == "compare":
+        from .repeats import compare_files
+
+        compare_files(sys.argv[2:])
+        return
     if step in SETUP | {"stop", "status"} and len(sys.argv) > 2:
         raise SystemExit(f"Use make agent-trial ARGS={step} on its own.")
     project = run.default_project(run.ROOT)

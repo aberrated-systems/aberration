@@ -315,3 +315,61 @@ dimensions separately.
   preceding designer repair turns to the launcher checks through that
   success. It excludes later repairs, shadow streaming and operator waits.
   Missing stages and unavailable measurements appear as `null`.
+
+## Try the additional evidence tools
+
+Keep the default `designer` command for 001C controls. To test the effect
+of the two public evidence tools in a fresh trial, use
+`make agent-trial ARGS="designer --evidence"` for the first turn. Discovery
+is unchanged. After discovery the designer and the ordinary reviewer can
+also use `compare_graph_runs` and `get_monitor_evidence_window`. The blind
+key still has its six tools. The launcher checks the additional arguments
+before use and includes the chosen tools in the repeat comparison.
+
+## Compare independent repeats
+
+From a clean checkout, pin three worktrees to the same commit.
+
+```sh
+revision=$(git rev-parse HEAD)
+for trial in one two three
+do
+    git worktree add --detach "../aberration-$trial" "$revision"
+done
+```
+
+Run the trial in each worktree in turn. Use fresh participant logins, the
+same tools and the same reviewer mode throughout. Run `make agent-trial ARGS=score`
+before closing each trial. Keep its `score.json` from
+`dev/local/state/<project>/cooling-sol/` in a private folder named for that
+trial. Use `make agent-trial ARGS=stop` to free the six ports before starting
+the next project. To compare three saved reports from any checkout, run
+
+```sh
+make -s agent-trial ARGS="compare one/score.json two/score.json three/score.json"
+```
+
+The launcher fingerprints the prompt and inspected tools used in each
+successful turn. It excludes the changing review ID, run IDs, monitor ID
+and window times from the prompt comparison. A repair is optional. When
+more than one trial needs repairs, their repair instructions and tools
+must match. Extra repairs and operator interventions stay in the results.
+
+The comparison checks the model, reasoning effort, client version,
+runtime, scenario, evaluation code and independent review mode. Keep
+blind and classic reviews in separate groups. Checkout, shadow and
+rollout identities must be distinct. The score uses digests for checkout
+and rollout identities. Missing launch records or ambiguous sessions
+leave `trial.control` as `null`. That score remains useful individually.
+Older reports without these records cannot establish a controlled repeat.
+
+Agreement counts matching designer and reviewer actions within each trial.
+It measures convergence. Only the blind group measures agreement without
+seeing the designer's conclusion. Neither establishes that the decision was
+correct. Malformed or unfinished sessions cannot qualify for a repeat.
+
+The output shows action counts and the minimum, median and maximum of
+observed values with separate counts for missing values. Detection delays
+are per incident. A miss has no delay and still counts against recall.
+Participant calls include failures and unknown outcomes. No model or
+Docker access is needed for comparison.

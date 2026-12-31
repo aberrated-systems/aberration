@@ -8,7 +8,7 @@ from uuid import UUID
 from off_key_core.models.pipeline_digest import digest
 
 from .fixture import MIN_COVERAGE, MIN_SECONDS, POLICY, millis, protocol
-from .metrics import STAGES
+from .metrics import STAGES, incomplete
 from .operator import PROJECT, SETTINGS
 from .shadow import evaluate, launcher_client, validate_pair
 
@@ -24,6 +24,8 @@ def _number(value):
 
 
 def _stage(session, stage):
+    if incomplete(session):
+        return None
     data = session.get("by_stage", {}).get(stage)
     if data is None:
         return None
@@ -32,7 +34,7 @@ def _stage(session, stage):
     return {
         **{
             key: _number(data["mcp"][key])
-            for key in ("calls", "failures", "repeated_arguments")
+            for key in ("calls", "failures", "unknown", "repeated_arguments")
         },
         **{
             key: _number(tokens[key]) if tokens["responses"] else None
@@ -118,7 +120,9 @@ def judgment(review, agents):
         "designer_action": actions["designer"],
         "reviewer_action": actions["reviewer"],
         "distinct_reviewer": distinct,
-        "blind_recommendation": last.get("blind") is True if distinct else None,
+        "blind_recommendation": last["blind"]
+        if distinct and type(last.get("blind")) is bool
+        else None,
         "visible_evidence": {
             "scored_seconds": seconds,
             "coverage": seconds / elapsed,
