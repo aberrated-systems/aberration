@@ -714,7 +714,7 @@ async def test_inline_coverage_respects_empty_rows_and_early_failure(library, gr
         assert coverage["scored"]["end"] == "1970-01-01T00:00:01Z"
         assert stopped["fired_count"] == 2 and stopped["fired_per_day"] is None
         assert stopped["alarms"]["count"] == 1
-        assert stopped["alarms"]["episodes_per_day"] == 86400
+        assert stopped["alarms"]["episodes_per_day"] is None
         assert stopped["alarms"]["evaluated_seconds"] == 1
         url = f"{PATH}/graph-runs/{stopped['run_id']}"
         by = library.headers["key"]
@@ -722,8 +722,9 @@ async def test_inline_coverage_respects_empty_rows_and_early_failure(library, gr
         page = (await client.get(f"{url}/recording", headers=by)).json()
         assert [row["time"] for row in page["ticks"]] == [0, 1000, 2000]
         library.sandbox.fail_at = None
-        completed = await client.post(f"{url}/replay", json={}, headers=by)
-        assert completed.json()["ticks"] == 4 and completed.json()["passed"]
+        completed = (await client.post(f"{url}/replay", json={}, headers=by)).json()
+        assert completed["ticks"] == 4 and completed["passed"]
+        assert completed["alarms"]["episodes_per_day"] == 86400
         assert (await client.get(url, headers=by)).json()["result"] == stopped
 
 
