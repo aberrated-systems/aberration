@@ -37,4 +37,11 @@ JOURNEY_UV := $(or $(wildcard dev/local/state/tools/bin/uv),uv)
 test-agent-journey:
 	$(JOURNEY_UV) run --project backend --all-packages --frozen python -m dev.local.journey $(ARGS)
 agent-trial:
-	LOCAL_MODEL_TRIAL=1 $(JOURNEY_UV) run --project backend --all-packages --frozen python -m dev.local.journey.trial $(ARGS)
+	@set -e; uv=$(JOURNEY_UV); \
+	if ! command -v "$$uv" >/dev/null; then \
+		echo "Installing uv for this checkout with Python 3 and pip."; \
+		version=$$(sed -n 's|^FROM ghcr.io/astral-sh/uv:\([^ ]*\) AS uv$$|\1|p' backend/Dockerfile); \
+		python3 -m pip --isolated install --only-binary=:all: --no-deps --target dev/local/state/tools "uv==$$version"; \
+		uv=dev/local/state/tools/bin/uv; \
+	fi; \
+	LOCAL_MODEL_TRIAL=1 "$$uv" run --project backend --all-packages --frozen python -u -m dev.local.journey.lifecycle $(ARGS)

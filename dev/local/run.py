@@ -362,6 +362,22 @@ def tailnet_login(command: list[str]) -> None:
     )
 
 
+def bootstrap_admin(command: list[str], *, resend: bool = False) -> None:
+    execute(
+        command
+        + [
+            "exec",
+            "-T",
+            "core",
+            "/app/bin/python",
+            "-m",
+            "aberration_core.bootstrap_admin",
+            "--send-email",
+        ]
+        + (["--resend"] if resend else [])
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -429,19 +445,7 @@ def main() -> None:
     elif args.command == "tailnet-login":
         tailnet_login(command)
     else:
-        execute(
-            command
-            + [
-                "exec",
-                "-T",
-                "core",
-                "/app/bin/python",
-                "-m",
-                "aberration_core.bootstrap_admin",
-                "--send-email",
-            ]
-            + (["--resend"] if args.resend else [])
-        )
+        bootstrap_admin(command, resend=args.resend)
 
 
 if __name__ == "__main__":

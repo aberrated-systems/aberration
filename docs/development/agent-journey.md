@@ -65,36 +65,45 @@ prompts, check revision and digest, then enter an outcome and note. Return
 cancels the decision. Approval requires a current request for approval.
 Closing a review never starts a monitor.
 
-## Separate Sol trial on Apple silicon
+## Separate Sol trial
 
-Run the trial on a separate project with private .env.trial, volumes and
-ports offset by ten. The default dashboard is on port 5184. Skip to sign-in
-if the fixture and image are already prepared. For a fresh installation,
-place DESIGNER.md and REVIEWER.md in ~/Downloads/aberration-local-journey.
-Include the placeholder `REVIEW_ID` in REVIEWER.md. Keep evaluation
-instructions, expected results and setup credentials out of both prompts.
+Use the root of a fresh Git checkout for each independent trial. On an
+Apple silicon Mac, install the Command Line Tools for Git and Make and
+open Docker Desktop. Use a local arm64 or amd64 Linux engine with
+Compose 2.24.4 or newer and Buildx. If uv is missing, Make uses Python 3
+and pip to install the pinned uv in this checkout's ignored tools folder.
+The first setup needs internet access to download dependencies and images.
 
 ```sh
-LOCAL_MODEL_TRIAL=1 make local-init
-LOCAL_MODEL_TRIAL=1 make local-up LOCAL_ARGS=--public-images
-LOCAL_MODEL_TRIAL=1 make local-bootstrap-admin
-mkdir -p dev/local/state/sol
-(
-  cd dev/local/state/sol
-  npm pack --silent @openai/codex@0.167.0-linux-arm64
-  bin=package/vendor/aarch64-unknown-linux-musl/bin
-  tar -xzf openai-codex-0.167.0-linux-arm64.tgz --strip-components 4 "$bin/codex" "$bin/codex-code-mode-host"
-)
-docker build --build-context binary=dev/local/state/sol -t aberration-journey-sol:0.167.0 -f dev/local/journey/Sol.Dockerfile dev/local/journey
-make agent-trial ARGS=prepare
-make agent-trial ARGS=tools
+make agent-trial ARGS=start
+make agent-trial ARGS=status
 ```
 
-The image uses the CLI and Code Mode host from the same pinned package.
-After an upgrade, repeat the extraction and image build, then run
-`make agent-trial ARGS=tools`. Existing login volumes keep their original
-configuration. The launcher enables the host on the command line for every
-participant session, including resumed sessions.
+Start checks the six loopback ports (5184, 8012, 5443, 8036, 1036 and
+1896), creates a private `dev/local/.env.trial` and starts this checkout's
+Compose project. The [dashboard](http://127.0.0.1:5184) uses port 5184.
+Docker builds the Codex CLI and Code Mode host into one image from the same
+pinned npm package. Both tasks ship in `dev/local/journey/prompts/`.
+Leave the setup invitation to the launcher. It records
+the fixture, verifies the three agent identities and checks the tools,
+then prints the next command. No sign-in or model turn runs automatically.
+
+Run `make agent-trial ARGS=status` between stages to see progress and
+the next command. After a Docker restart, a failed health check or a stop,
+run `make agent-trial ARGS=resume` in the same checkout. It starts the
+existing services, preserves saved credentials and reuses the recorded
+fixture. A repeated start follows the same checks. A saved sign-in is
+checked offline in its own volume before requesting another device code.
+Keep this checkout on the original revision.
+
+If a port is busy, stop the earlier trial from its own checkout. If the
+database volume is missing, check `docker context show` and restore the
+original engine. If preparation stopped after writing trial credentials
+but before saving the fixture, preserve the records, revoke any grants
+with `close` while the stack is running and use a fresh checkout. Never
+delete the state to force a new start. If a participant turn was interrupted,
+inspect `make agent-trial ARGS=metrics` before proceeding. The launcher
+blocks a second submission while the first turn's outcome is unknown.
 
 The launcher repeats the preflight before each session, including resumes.
 A disposable client uses the role's key for discovery against the local
@@ -165,7 +174,7 @@ stop and mark any such run assisted.
    For the original 001C comparison run `make agent-trial ARGS=reviewer`.
    For an [independent assessment](#blind-review) use
    `make agent-trial ARGS="reviewer --blind"` instead. Enter only the review ID.
-   The new session receives REVIEWER.md with that substitution and short
+   The new session receives REVIEWER.txt with that substitution and short
    guidance on tool use, the review revision and the note length limit.
    It can check the revision with `get_monitor_review(summary=true)` and
    reopen the full review if the revision changed.
@@ -201,14 +210,10 @@ and logs out the separate clients. Their dedicated Docker volumes retain
 session records. The private *.login files identify those volumes if you
 want to remove just those after logout. Stop each project independently.
 
-```sh
-LOCAL_MODEL_TRIAL=1 make local-stop
-make local-stop
-```
-
-Stopping preserves the databases, private local state and broker history.
-Run the matching local-up to resume. Never reuse a previous model project
-for an independent trial.
+To pause a trial, run `make agent-trial ARGS=stop`. This preserves
+the database, private local state, sign-ins and broker history. Resume
+with `make agent-trial ARGS=resume`. Closing retires the trial permanently.
+Use `make local-stop` separately for the scripted journey.
 
 ## Summarize a private session
 
