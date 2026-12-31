@@ -276,7 +276,8 @@ def test_status_follows_saved_turns_without_invoking_participants(
         ("evaluation.json", "return-window"),
         ("return-window.sent", "reviewer"),
         ("reviewer.started", "metrics"),
-        ("reviewer.sent", "metrics"),
+        ("reviewer.sent", "score"),
+        ("score.json", "close"),
         ("closed", "stop"),
     ):
         if marker:

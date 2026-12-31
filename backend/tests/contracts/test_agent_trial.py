@@ -101,7 +101,7 @@ def shadow_pair(launcher, monkeypatch):
             "component_eligibility": {"shadow_eligible": True, "pins": []},
             "result": {
                 "passed": True,
-                "manifest": {"input_digest": "same-history"},
+                "manifest": {"input_digest": "same-history", "source": "history"},
                 "dataset_id": None,
                 "start": "2026-01-01T00:00:00Z",
                 "end": "2026-01-01T00:01:09Z",
@@ -239,7 +239,9 @@ def test_only_scripted_journey_accepts_its_declared_history_copy(launcher, shado
 
     ids, starter, _, _ = shadow_pair
     for rid in ids.values():
-        starter.get_graph_run(rid)["result"]["dataset_id"] = "recorded-history"
+        result = starter.get_graph_run(rid)["result"]
+        result["dataset_id"] = "recorded-history"
+        result["manifest"]["source"] = "dataset"
     with pytest.raises(ValueError, match="telemetry"):
         validate(starter, ids, ["a", "b"])
     body = validate(starter, ids | {"dataset": "recorded-history"}, ["a", "b"])
@@ -331,6 +333,7 @@ def test_reviewer_only_receives_own_instructions_and_review_id(launcher, monkeyp
     monkeypatch.setattr(sys, "argv", ["trial", "reviewer"])
     launcher.main()
     role, prompt = launcher.session.call_args.args
+    assert (launcher.PATH / "review.id").read_text() == rid
     assert role == "reviewer" and f"Inspect {rid}." in prompt
     assert monitor not in prompt and "validate_graph" not in prompt
     assert "1000" in prompt and "expected_revision" in prompt
@@ -579,3 +582,17 @@ def test_unexpected_or_missing_tools_stop_preflight(
         values.pop()
     with pytest.raises(RuntimeError):
         launcher.inspect(role)
+
+
+@pytest.mark.parametrize("role", ["selected", "baseline"])
+def test_shadow_rejects_inline_csv_with_valid_lane_bindings(
+    launcher, shadow_pair, role
+):
+    from dev.local.journey.shadow import validate
+
+    ids, starter, _, _ = shadow_pair
+    for name, rid in ids.items():
+        result = starter.get_graph_run(rid)["result"]
+        result["manifest"]["source"] = "inline" if name == role else "history"
+    with pytest.raises(ValueError, match="telemetry"):
+        validate(starter, ids, ["a", "b"])

@@ -309,7 +309,8 @@ def progress(path):
     for marker, description, action in (
         ("closed", "Trial closed", "stop"),
         ("turn.pending", "A turn is running or was interrupted. Inspect it", "metrics"),
-        ("reviewer.sent", "Review the recommendation and session counts", "metrics"),
+        ("score.json", "Score saved. Inspect the result before closing", "close"),
+        ("reviewer.sent", "Review the recommendation and session counts", "score"),
         (
             "reviewer.started",
             "Reviewer already started. Inspect the session",

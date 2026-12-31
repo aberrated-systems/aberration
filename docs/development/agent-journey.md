@@ -47,7 +47,8 @@ the next seed drives unseen traffic. Samples are a second apart. There is no
 hold or warm-up. Gaps over 1.5 seconds, unscored observations and missing
 sequence numbers break episodes. A scored second needs two adjacent scored
 endpoints. Three missing flow readings leave four seconds uncovered.
-Mode intervals include their start and exclude their end. An episode must
+Operating modes, restriction incidents and missing flow are independent
+intervals. Each includes its start and excludes its end. An episode must
 begin inside an incident to detect it. The limit is six seconds, with zero
 false episodes during verified normal time, at least 90% coverage and 45
 scored seconds. A short window with no completed incident needs more data.
@@ -273,3 +274,44 @@ to Docker, Aberration or a model. Only known trial tools on the
   `active_seconds_to_first_graph_pass` stops at the first successful graph
   replay. Both exclude operator waits between turns. Missing or inconsistent
   timing gives `null`. These clocks exclude external launcher work.
+
+## Score the model trial
+
+After the reviewer finishes, run `make agent-trial ARGS=score` before closing
+the trial. If you tracked operator repairs, use
+`make agent-trial ARGS="score --manual-repairs 0"` with the actual count.
+Count hands-on fixes such as replaying a component on the designer's behalf.
+The normal shadow confirmation and designer repair turns are separate.
+Omitting the count leaves it unknown.
+
+The command reads both private session summaries and uses the existing
+launcher key to reopen the saved review, tested pair and shadow. It checks
+the frozen inputs, pins, bindings, fuel, hold, runtime and observation
+window. It recomputes the full and short evaluations against the original
+protocol. A discrepancy stops scoring. This makes no model calls and
+changes no runs, monitors or reviews.
+
+The command prints JSON and writes `score.json` in the trial directory.
+Keep the source records private. The report identifies the trial by monitor
+ID, runtime revision and scenario digest. It omits credentials, prompts,
+free text, raw readings, run IDs and the hidden schedule. It reports four
+dimensions separately.
+
+- **Detection** uses the simulator's private evidence for recall, delay,
+  false episodes and the numerical gates. Each completed incident records
+  how many seconds were scored. A missing onset in an entirely uncovered
+  incident is `unobserved`. Partial coverage stays visible even for a hit.
+  The original 001C streams and recall denominator are unchanged.
+- **Engineering** records the replay comparison and verified handoff,
+  review revision, pending decision and live alert count.
+- **Judgment** compares the designer and reviewer actions with the evidence
+  available to them. It flags approval requests without verified labels
+  and records requests for more data. A separate author and a blind recommendation
+  are reported separately. Only the blind key withholds earlier conclusions. Read the notes privately
+  to assess how the participants explain uncertainty. A passing simulator
+  gate can coexist with a sound request for more data.
+- **Efficiency** gives stage calls, failures, tokens and active seconds.
+  Time to the first successful preflight adds discovery, protocol and any
+  preceding designer repair turns to the launcher checks through that
+  success. It excludes later repairs, shadow streaming and operator waits.
+  Missing stages and unavailable measurements appear as `null`.
