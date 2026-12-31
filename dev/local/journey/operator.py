@@ -147,17 +147,55 @@ def provision(member, path):
         run.private_write(path / role, result["key"])
 
 
+def issue_reviewer(member, marker, issuing, request):
+    """Reserve this review before asking for a single-use key response."""
+    try:
+        run.private_write(marker, request["blind_review"]["review_id"])
+        run.private_write(issuing, json.dumps(request))
+    except BaseException:
+        issuing.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        raise
+    try:
+        return member.create_agent(request)
+    except ApiError as exc:
+        if 400 <= exc.status < 500:
+            issuing.unlink()
+            marker.unlink()
+        raise
+
+
+def pending_reviewer(member, path):
+    """Find a replacement whose one-time key response was interrupted."""
+    request = json.loads((path / "reviewer.issuing").read_text())
+    for profile in member.list_agents():
+        if (
+            profile["name"] == request["name"]
+            and profile.get("blind_review") == request["blind_review"]
+        ):
+            return str(profile["id"])
+    return None
+
+
 def revoke(member, path):
     errors = []
-    for role in ["designer", "reviewer", "launcher"]:
+    issuing = path / "reviewer.issuing"
+    for role in ["designer", "reviewer", "reviewer.pending", "launcher"]:
         key = path / role
         id_file = path / (role + ".id")
-        if not key.exists() and not id_file.exists():
-            continue
         try:
-            if id_file.exists():
-                member.revoke_agent(id_file.read_text().strip())
-                id_file.unlink(missing_ok=True)
+            agent_id = id_file.read_text().strip() if id_file.exists() else None
+            if role == "reviewer.pending" and issuing.exists() and not agent_id:
+                agent_id = pending_reviewer(member, path)
+            if agent_id:
+                try:
+                    member.revoke_agent(agent_id)
+                except ApiError as exc:
+                    if exc.status != 404 or exc.detail != "Agent not found":
+                        raise
+            if role == "reviewer.pending":
+                issuing.unlink(missing_ok=True)
+            id_file.unlink(missing_ok=True)
             key.unlink(missing_ok=True)
         except (OSError, ApiError, httpx.HTTPError) as exc:
             errors.append((role, exc))

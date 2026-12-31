@@ -567,9 +567,18 @@ def reviewer_profile():
 
 def blind_reviewer(member, rid):
     """Replace the unused proposal key with a fresh key for this comparison."""
+    from .operator import issue_reviewer
+
     if (PATH / "reviewer.started").exists():
         raise ValueError("The reviewer needs a fresh session.")
     marker = PATH / "reviewer.blind"
+    pending = PATH / "reviewer.pending"
+    pending_id = PATH / "reviewer.pending.id"
+    issuing = PATH / "reviewer.issuing"
+    if any(path.exists() for path in (issuing, pending_id, pending)):
+        raise ValueError(
+            "Reviewer setup was interrupted. Run make agent-trial ARGS=close."
+        )
     brief = {
         "review_id": rid,
         "objective": "Detect a sustained loss of flow at comparable pump speed.",
@@ -582,19 +591,22 @@ def blind_reviewer(member, rid):
         original = reviewer_profile()
         if original["name"] != f"reviewer {PATH.name}" or original.get("blind_review"):
             raise ValueError("Check the original reviewer key.")
-        created = member.create_agent(
-            {"name": f"independent {PATH.name}", "blind_review": brief}
-        )
+        request = {"name": f"independent {PATH.name}", "blind_review": brief}
+        created = issue_reviewer(member, marker, issuing, request)
         try:
+            run.private_write(pending_id, str(created["id"]))
             if created.get("blind_review") != brief or created["starts"] != "nothing":
                 raise ValueError("The server did not restrict the reviewer key.")
-            member.revoke_agent(str(original["id"]))
+            run.private_write(pending, created["key"])
+            issuing.unlink()
         except BaseException:
             member.revoke_agent(str(created["id"]))
+            for path in (issuing, pending_id, pending, marker):
+                path.unlink(missing_ok=True)
             raise
-        (PATH / "reviewer.id").write_text(str(created["id"]))
-        (PATH / "reviewer").write_text(created["key"])
-        run.private_write(marker, rid)
+        member.revoke_agent(str(original["id"]))
+        pending.replace(PATH / "reviewer")
+        pending_id.replace(PATH / "reviewer.id")
     if marker.read_text() != rid or reviewer_profile().get("blind_review") != brief:
         raise ValueError("Check the blind reviewer grant and review ID.")
 
