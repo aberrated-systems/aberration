@@ -41,6 +41,88 @@ def call(
     )
 
 
+def timed(line, second):
+    return json.dumps(
+        json.loads(line) | {"timestamp": f"2026-01-01T00:00:{second:02d}Z"}
+    )
+
+
+def prompt(stage):
+    return event(
+        "event_msg",
+        type="item_completed",
+        item={
+            "type": "UserMessage",
+            "content": [
+                {"type": "text", "text": f"[Aberration trial {stage}]\n{PRIVATE}"}
+            ],
+        },
+    )
+
+
+def test_stages_count_active_time_usage_and_repeated_calls_across_resumes():
+    usage = {"input_tokens": 40, "cached_input_tokens": 25, "output_tokens": 10}
+    first = event("token_usage_record", response_id="first", usage=usage)
+    repeat = call("get_values", arguments={"id": PRIVATE})
+
+    def start(at, stage):
+        return [
+            timed(event("event_msg", type="task_started"), at),
+            prompt(stage),
+        ]
+
+    report = summarize(
+        [
+            *start(1, "discovery"),
+            repeat,
+            first,
+            timed(event("event_msg", type="task_complete"), 6),
+            *start(31, "protocol"),
+            first,
+            repeat,
+            repeat,
+            timed(call("replay_graph", {"passed": True}), 38),
+            event("token_usage_record", response_id="second", usage=usage),
+            timed(event("event_msg", type="task_complete"), 40),
+            *start(45, "repair"),
+            timed(event("event_msg", type="turn_aborted"), 48),
+        ]
+    )
+    discovery, protocol, repair = (
+        report["by_stage"][k] for k in ("discovery", "protocol", "repair")
+    )
+    assert report["active_seconds"] == 17
+    assert report["active_seconds_to_first_graph_pass"] == 12
+    assert discovery["active_seconds"] == 5 and protocol["active_seconds"] == 9
+    assert repair["active_seconds"] == 3 and repair["aborted_turns"] == 1
+    assert discovery["tokens"] == protocol["tokens"]
+    assert protocol["tokens"]["uncached_input_tokens"] == 15
+    assert protocol["tokens"]["responses"] == 1
+    assert protocol["mcp"]["calls"] == 3
+    assert protocol["by_tool"]["get_values"]["repeated_arguments"] == 2
+    assert protocol["mcp"]["repeated_arguments"] == 2
+    assert protocol["repeats_from_prior_stages"] == 1
+    assert PRIVATE not in json.dumps(report)
+
+
+def test_stages_keep_unlabelled_and_interrupted_work_without_inventing_time():
+    report = summarize(
+        [
+            timed(event("event_msg", type="task_started"), 1),
+            prompt(PRIVATE),
+            call("get_values"),
+            event("event_msg", type="task_complete"),
+            timed(event("event_msg", type="task_started"), 8),
+            prompt("reviewer"),
+            call("get_monitor_review"),
+        ]
+    )
+    assert report["active_seconds"] is None
+    assert report["by_stage"]["unlabelled"]["mcp"]["calls"] == 1
+    assert report["by_stage"]["reviewer"]["active_seconds"] is None
+    assert PRIVATE not in json.dumps(report)
+
+
 def test_failures_and_first_pass_are_counted_per_completed_call():
     failed = {"passed": False, "failure": {"reason": PRIVATE}}
     report = summarize(

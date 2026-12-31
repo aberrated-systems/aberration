@@ -314,6 +314,15 @@ export type ComponentPart = {
   component_id: string;
 };
 
+export type ComponentPinStatus = {
+  component_id: string;
+  name: string;
+  wasm_digest: string;
+  stage: "draft" | "tested" | "reviewed" | "live";
+  shadow_action: "replay_component" | null;
+  live_action: "replay_component" | "request_component_review" | null;
+};
+
 export type ComponentTemplate = {
   source: string;
   wit: string;
@@ -491,6 +500,13 @@ export type Fuel = {
   series: Array<[number, number]>;
 };
 
+export type GraphComponentEligibility = {
+  shadow_eligible: boolean;
+  live_eligible: boolean;
+  pins: Array<ComponentPinStatus>;
+  unavailable_component_ids: Array<string>;
+};
+
 export type GraphDocument = {
   format: "aberration.graph/1";
   title: string;
@@ -632,6 +648,7 @@ export type GraphRunView = {
   fuel: number;
   ports: Array<string>;
   result: GraphReplayView;
+  component_eligibility: GraphComponentEligibility;
 };
 
 export type GraphValidationRequest = {
@@ -644,6 +661,7 @@ export type GraphValidationView = {
   valid: true;
   input_widths: Record<string, number>;
   warnings: Array<string>;
+  component_eligibility: GraphComponentEligibility;
 };
 
 export type GraphWire = {

@@ -9,6 +9,8 @@ from threading import Event
 import paho.mqtt.client as mqtt
 
 POLICY = {"warmup_ticks": 0, "max_gap_ms": 1500}
+MIN_SECONDS = 45
+MIN_COVERAGE = 0.90
 UNITS = {"flow": "L/min", "speed": "RPM", "pressure": "bar"}
 
 
@@ -51,9 +53,9 @@ def protocol(seed, shadow):
         "policy": POLICY,
         "cadence_ms": 1000,
         "deadline_seconds": 6,
-        "min_coverage": 0.90,
+        "min_coverage": MIN_COVERAGE,
         "max_false_episodes": 0,
-        "min_seconds": 45,
+        "min_seconds": MIN_SECONDS,
     }
 
 

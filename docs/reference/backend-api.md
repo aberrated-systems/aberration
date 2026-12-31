@@ -300,8 +300,9 @@ Promotion rules resolve by specificity (`+2` matching authoring `agent_id`, `+1`
 
 Call `validate_graph` over MCP or send the same arguments to
 `POST /v1/components/validate-graph`. A successful check returns
-`valid: true`, `input_widths` by input ID and any `warnings`. The service
-only reads component artifacts, cards and optional dataset metadata.
+`valid: true`, `input_widths` by input ID, any `warnings` and
+`component_eligibility`. The service reads component artifacts, cards,
+promotion records and optional dataset metadata.
 It never loads telemetry or labels, contacts a model, creates a dataset
 or saves a run. Members need the same permissions as for replay.
 
@@ -330,6 +331,32 @@ data availability, execution budgets, model readiness and component
 initialization to replay. Replay checks the graph before freezing or
 reopening inputs. The MCP tool checks it before creating a fault dataset.
 A runtime failure still returns a [saved run](#saved-graph-runs).
+
+### Check component eligibility for a handoff
+
+Both `validate_graph` and `get_graph_run` return current `component_eligibility`.
+A graph can validate and replay successfully with private drafts. The saved
+run's `result` stays frozen while its component stages can change.
+
+| Field | How to use it |
+| --- | --- |
+| `shadow_eligible` | All library pins have reached at least `tested`. Check the selected run and baseline before handing them to another key. |
+| `live_eligible` | Every library pin is live or reviewed with approval for the live target. Shadow approval alone is insufficient. |
+| `pins` | Each library version has a `component_id`, `name`, `wasm_digest`, `stage`, `shadow_action` and `live_action`. A null action means this pin meets the target's promotion requirement. |
+| `unavailable_component_ids` | A saved library version no longer has a usable build. Check the version and build before retrying. Both eligibility flags are false. |
+
+For `replay_component`, pass the exact component ID, settings, a mapping from
+input port to recorded reading ID, and the intended `max_stale_ms`. Use zero
+for no hold. Check `passed` and reopen the same run. For
+`request_component_review`, specify the live target and check the returned
+decision. A pending review still blocks live use.
+
+Host built-ins and released artifacts require no library promotion and have
+no entries in `pins`. The flags cover component promotion only. They grant
+no permissions and do not verify current reading availability, external
+models, monitor capacity or approval of a monitor. A separate launcher
+should reopen both runs with its own credential before asking for consent.
+An inaccessible draft still hides its run from other agents.
 
 ### Graph replay coverage
 
@@ -365,7 +392,7 @@ For a port-by-port check, request `include_recording` over HTTP.
 `fired_count` includes all terminal events across ports and lanes, even
 during warm-up and on incomplete ticks. `fired` shows the first 200.
 `fired_per_day` divides `coverage.scored_firings` by evaluated time in
-days. It is null for zero evaluated time. Use
+days. Both daily rates are null for a failed replay or zero evaluated time. Use
 [`alarms.episodes_per_day`](#comparing-alarm-episodes) for live comparisons.
 
 When labels are visible, `label_evaluation.total_labels` counts intervals
@@ -423,7 +450,7 @@ detector or change its outputs.
    Count episodes within the reviewed evidence. An episode already underway
    at the first included tick begins there for this report.
 5. `episodes_per_day` is `count × 86400 / evaluated_seconds`. It is null
-   without evaluated time. A quiet, continuously evaluated interval has
+   without evaluated time or when replay fails. A quiet, continuously evaluated interval has
    rate zero. `false_alarms_per_day` stays null because the data has no
    intervals verified as normal. An absent incident label proves nothing
    about an alarm's correctness.

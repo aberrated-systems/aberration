@@ -36,10 +36,11 @@ from off_key_domain.services.components.library import version_string
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 INSTRUCTIONS = (
-    "Use only offered tools. Start with get_access and list_devices. "
-    "Start with get_graph_template and check it with validate_graph before replay. "
+    "Check get_access and list_devices. Wait for material operator constraints. "
+    "Use get_graph_template and validate_graph before replay. "
     "Check build_state, passed, scored time and gaps before comparing results. "
     "Use replay_graph_run on frozen inputs. Label simulated incidents. "
+    "Check component_eligibility on both saved runs before a shadow handoff. "
     "Unlabelled time cannot establish false alarms. Cite evidence and use the latest "
     "review revision. Only a member can decide. Live monitors stay with members."
 )
@@ -76,7 +77,9 @@ per-sensor attribution). Call `download_host_model` if a pretrained checkpoint \
 reports `not_downloaded` before replaying. list_saved_graphs, get_saved_graph, \
 and save_graph read and persist reusable `aberration.graph/1` graphs shared \
 with members in the composer.
-3. Writing a component: read get_component_template first for the Rust \
+3. If missing operating limits or a detection deadline would change your \
+design, ask the member and wait for an answer before building. \
+Read get_component_template first for the Rust \
 template, WIT contract, and host rules. write_component adds a draft and \
 compiles it in a sealed sandbox in about a second; versions are immutable, so \
 fix what `build_log` says in the next version with the latest id as \
@@ -100,6 +103,9 @@ a matching shadow monitor. Cite supporting and contradictory observations. \
 Share the ID for get_monitor_review. Use recommend_monitor_action with the \
 current revision. Only a member can decide.
 5. Promoting and starting a monitor:
+   - Inspect component_eligibility on both saved runs. A graph replay can \
+pass while a pin is still a private draft. Use replay_component for each \
+draft on recorded readings, then recheck shadow_eligible before handoff.
    - request_component_review hands a `tested` component to the promotion \
 policy for `shadow` or `live` monitors.
    - start_component_graph_monitor starts a pinned `aberration.graph/1` \
@@ -476,7 +482,9 @@ class InjectedFault(Args):
 @tool(GraphValidationRequest)
 async def validate_graph(api: Api, args: GraphValidationRequest):
     """Check graph pins, wiring and bindings without replaying or copying data.
-    With dataset_id, check series names or IDs too."""
+    With dataset_id, check series names or IDs too. valid means the replay
+    checks passed. For shadow or live, inspect component_eligibility.pins
+    for each stage and next action. This check grants no start permission."""
     body = args.model_dump(
         mode="json", include=set(GraphValidationRequest.model_fields)
     )
@@ -591,7 +599,10 @@ class RepeatGraphArgs(GraphRunReplay):
 
 @tool(GraphRunRef)
 async def get_graph_run(api: Api, args: GraphRunRef):
-    """Reopen a replay by run_id, including graph, bindings, ports and results."""
+    """Reopen frozen graph, bindings, ports and results by run_id. Check current
+    component_eligibility.shadow_eligible before handoff. For each draft pin
+    run replay_component on recorded readings, then recheck both runs.
+    Graph replays alone leave drafts private to their author among agents."""
     return await api.get(f"/v1/components/graph-runs/{_segment(args.run_id)}")
 
 
@@ -1385,6 +1396,12 @@ class ReplayArgs(Args):
     )
     days: int = Field(default=7, ge=1, le=14)
     settings: dict[str, Any] | None = None
+    max_stale_ms: int | None = Field(
+        default=None,
+        ge=0,
+        le=86_400_000,
+        description="Input hold in milliseconds. Use zero for no hold.",
+    )
 
 
 @tool(ReplayArgs, changes=True)

@@ -9,15 +9,19 @@ from hashlib import sha256
 from typing import Any
 from uuid import uuid4
 
+from off_key_core.components.artifacts import monitor_stage_allowed
 from off_key_core.db.models import (
     Agent,
     DojoDataset,
     GraphRun,
     GraphRunChunk,
     GraphRunSnapshot,
+    LibraryComponent,
     User,
 )
 from off_key_core.schemas.components import (
+    ComponentPinStatus,
+    GraphComponentEligibility,
     GraphRecordingPage,
     GraphRecordingQuery,
     GraphRecordingTick,
@@ -104,6 +108,50 @@ async def visible_result(
     return result
 
 
+async def component_eligibility(
+    session: AsyncSession, component_ids: list[str]
+) -> GraphComponentEligibility:
+    """Read the current stages of already authorized pins without loading Wasm."""
+    pins = {}
+    if component_ids:
+        rows = await session.execute(
+            select(
+                LibraryComponent.id,
+                LibraryComponent.name,
+                LibraryComponent.wasm_digest,
+                LibraryComponent.stage,
+                monitor_stage_allowed(shadow=True).label("shadow_allowed"),
+                monitor_stage_allowed(shadow=False).label("live_allowed"),
+            ).where(
+                LibraryComponent.id.in_(component_ids),
+                LibraryComponent.build_state == "built",
+                LibraryComponent.wasm.is_not(None),
+                LibraryComponent.wasm_digest.is_not(None),
+            )
+        )
+        for row in rows:
+            shadow_action = None if row.shadow_allowed else "replay_component"
+            pins[row.id] = ComponentPinStatus(
+                component_id=row.id,
+                name=row.name,
+                wasm_digest=row.wasm_digest,
+                stage=row.stage,
+                shadow_action=shadow_action,
+                live_action=None
+                if row.live_allowed
+                else shadow_action or "request_component_review",
+            )
+    unavailable = [cid for cid in component_ids if cid not in pins]
+    return GraphComponentEligibility(
+        shadow_eligible=not unavailable
+        and all(p.shadow_action is None for p in pins.values()),
+        live_eligible=not unavailable
+        and all(p.live_action is None for p in pins.values()),
+        pins=[pins[cid] for cid in component_ids if cid in pins],
+        unavailable_component_ids=unavailable,
+    )
+
+
 async def run_view(
     session: AsyncSession,
     caller: User | Agent,
@@ -122,6 +170,7 @@ async def run_view(
         host_version=run.host_version,
         fuel=run.fuel,
         ports=run.ports,
+        component_eligibility=await component_eligibility(session, run.component_ids),
         result=await visible_result(
             session, caller, GraphReplayView.model_validate(run.result)
         ),

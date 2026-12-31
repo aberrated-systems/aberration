@@ -513,6 +513,17 @@ class ComponentPart(TypedDict):
     component_id: str
 
 
+class ComponentPinStatus(TypedDict):
+    """Current promotion stage of one exact library version visible to the caller."""
+
+    component_id: str
+    name: str
+    wasm_digest: str
+    stage: Literal["draft", "tested", "reviewed", "live"]
+    shadow_action: Literal["replay_component"] | None
+    live_action: Literal["replay_component", "request_component_review"] | None
+
+
 class ComponentTemplate(TypedDict):
     # A `src/lib.rs` to start a draft from.
     source: str
@@ -988,6 +999,15 @@ class Fuel(TypedDict):
     series: list[tuple[int, int]]
 
 
+class GraphComponentEligibility(TypedDict):
+    """Library promotion status. Launch also checks grants, readings and runtime."""
+
+    shadow_eligible: bool
+    live_eligible: bool
+    pins: list[ComponentPinStatus]
+    unavailable_component_ids: list[str]
+
+
 class GraphDocument(TypedDict):
     format: Literal["aberration.graph/1"]
     title: str
@@ -1184,6 +1204,7 @@ class GraphRunView(TypedDict):
     fuel: int
     ports: list[str]
     result: GraphReplayView
+    component_eligibility: GraphComponentEligibility
 
 
 class GraphValidationRequest(TypedDict):
@@ -1197,6 +1218,7 @@ class GraphValidationView(TypedDict):
     valid: Literal[True]
     input_widths: dict[str, int]
     warnings: list[str]
+    component_eligibility: GraphComponentEligibility
 
 
 GraphWire = TypedDict("GraphWire", {"from": str, "to": str})
@@ -3086,8 +3108,9 @@ class Operations:
         return self._call("POST", "/v1/components/host-models/download", body=body)
 
     def validate_graph(self, body: GraphValidationRequest) -> GraphValidationView:
-        """Check the graph, component pins, wiring and bindings without loading readings
-        or running components. Include dataset_id to check series references.
+        """Check graph structure and bindings without execution. Include dataset_id for
+        series references. Inspect component_eligibility separately for promotion
+        steps.
 
         `POST /v1/components/validate-graph` · agent keys: any
         """
@@ -3103,7 +3126,7 @@ class Operations:
         return self._call("POST", "/v1/components/replay-graph", body=body)
 
     def get_graph_run(self, run_id: str) -> GraphRunView:
-        """Reopen the original graph, input identity, runtime and results of a replay.
+        """Reopen the frozen replay and check the current promotion stage of its pins.
 
         `GET /v1/components/graph-runs/{run_id}` · agent keys: any
         """

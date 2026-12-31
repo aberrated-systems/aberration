@@ -543,10 +543,82 @@ async def test_template_validates_and_replays_unchanged_over_mcp(
         )
         request = template | {"dataset_id": graph_dataset["dataset_id"]}
         check = await call("validate_graph", request)
-        assert check == {"valid": True, "input_widths": {"x": 1}, "warnings": []}
+        assert check["valid"] and check["input_widths"] == {"x": 1}
+        assert check["warnings"] == []
+        eligibility = check["component_eligibility"]
+        assert not eligibility["shadow_eligible"] and not eligibility["live_eligible"]
+        [pin] = eligibility["pins"]
+        assert pin["component_id"] == step["id"]
+        assert pin["stage"] == "draft" and pin["shadow_action"] == "replay_component"
         run = await call("replay_graph", request)
         assert run["passed"] and run["ticks"] > 0
         assert run["manifest"]["graph"] == template["graph"]
+        saved = await call("get_graph_run", {"run_id": run["run_id"]})
+        assert saved["component_eligibility"] == eligibility
+        replay = await call(
+            "replay_component",
+            {
+                "component_id": step["id"],
+                "bindings": {"x": "oven/temperature"},
+                "max_stale_ms": 0,
+            },
+        )
+        assert replay["passed"]
+        after = await call("get_graph_run", {"run_id": run["run_id"]})
+        assert after["result"] == saved["result"]
+        ready = after["component_eligibility"]
+        assert ready == (await call("validate_graph", request))["component_eligibility"]
+        assert ready["shadow_eligible"] and not ready["live_eligible"]
+        [tested] = ready["pins"]
+        assert tested["stage"] == "tested" and tested["shadow_action"] is None
+        assert tested["live_action"] == "request_component_review"
+    async with asgi_client(library.app) as client:
+        opened = await client.get(
+            f"{PATH}/graph-runs/{run['run_id']}", headers=library.headers["other key"]
+        )
+        assert (
+            opened.status_code == 200
+            and opened.json()["component_eligibility"] == ready
+        )
+
+
+async def test_eligibility_distinguishes_shadow_and_live_reviews(library, graph):
+    by = library.headers
+    async with asgi_client(library.app) as client:
+
+        async def check():
+            response = await client.post(
+                f"{PATH}/validate-graph",
+                headers=by["key"],
+                json={"graph": graph, "bindings": {"x": ["a", "b"]}},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["component_eligibility"]
+
+        [pin] = (await check())["pins"]
+        assert pin["wasm_digest"] == graph["nodes"][0]["digest"]
+        root = f"{PATH}/{pin['component_id']}"
+        test = await client.post(
+            f"{root}/replays",
+            json={"reading_id": "oven/temperature"},
+            headers=by["key"],
+        )
+        assert test.json()["passed"]
+        for target in ("shadow", "live"):
+            review = await client.post(
+                f"{root}/reviews", json={"target": target}, headers=by["key"]
+            )
+            assert not (await check())["live_eligible"]
+            decision = await client.post(
+                f"{root}/reviews/{review.json()['id']}",
+                json={"decision": "approve"},
+                headers=by["member"],
+            )
+            assert decision.json()["state"] == "approved"
+            eligibility = await check()
+            assert eligibility["pins"][0]["stage"] == "reviewed"
+            assert eligibility["shadow_eligible"]
+            assert eligibility["live_eligible"] == (target == "live")
 
 
 async def test_graph_coverage_and_holdouts_over_http_and_mcp(library, graph_dataset):
@@ -714,7 +786,7 @@ async def test_inline_coverage_respects_empty_rows_and_early_failure(library, gr
         assert coverage["scored"]["end"] == "1970-01-01T00:00:01Z"
         assert stopped["fired_count"] == 2 and stopped["fired_per_day"] is None
         assert stopped["alarms"]["count"] == 1
-        assert stopped["alarms"]["episodes_per_day"] == 86400
+        assert stopped["alarms"]["episodes_per_day"] is None
         assert stopped["alarms"]["evaluated_seconds"] == 1
         url = f"{PATH}/graph-runs/{stopped['run_id']}"
         by = library.headers["key"]

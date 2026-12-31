@@ -75,10 +75,10 @@ def released_artifact(directory: Path | None, name: str, digest: str) -> bytes |
     return None
 
 
-async def monitor_artifact(
-    session: AsyncSession, name: str, digest: str, *, shadow: bool
-) -> bytes | None:
-    """Use the same promotion gate at launch and at worker materialization."""
+def monitor_stage_allowed(*, shadow: bool):
+    """Apply the same promotion gate to inspection, launch and materialization."""
+    if shadow:
+        return LibraryComponent.stage.in_(SHADOW_STAGES)
     live_approved = exists(
         select(ComponentPromotion.id).where(
             ComponentPromotion.component_id == LibraryComponent.id,
@@ -87,21 +87,22 @@ async def monitor_artifact(
             ComponentPromotion.state == "approved",
         )
     )
-    stage_condition = (
-        LibraryComponent.stage.in_(SHADOW_STAGES)
-        if shadow
-        else or_(
-            LibraryComponent.stage == "live",
-            (LibraryComponent.stage == "reviewed") & live_approved,
-        )
+    return or_(
+        LibraryComponent.stage == "live",
+        (LibraryComponent.stage == "reviewed") & live_approved,
     )
+
+
+async def monitor_artifact(
+    session: AsyncSession, name: str, digest: str, *, shadow: bool
+) -> bytes | None:
     stmt = (
         select(LibraryComponent.wasm)
         .where(
             LibraryComponent.name == name,
             LibraryComponent.wasm_digest == digest,
             LibraryComponent.build_state == "built",
-            stage_condition,
+            monitor_stage_allowed(shadow=shadow),
             LibraryComponent.wasm.is_not(None),
         )
         .limit(1)

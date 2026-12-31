@@ -118,6 +118,13 @@ the name and `card.version` (for example `pump-rule@0.3.0`), and its `digest`
 is the compiled `wasm_digest`. The library `id` identifies the source version
 for API calls and for `parent_id` when writing a revision.
 
+Before handing off a comparison, open both runs with `get_graph_run`.
+Check [component eligibility](../reference/backend-api.md#check-component-eligibility-for-a-handoff).
+For a private draft, use `replay_component` on recorded readings with the
+intended settings and hold. After it passes, reopen the same run IDs and
+check `component_eligibility.shadow_eligible` on both. The launcher must
+also be able to open them with its own key.
+
 ## Script it with the SDK
 
 Agents and engineers with code execution can run multi-step evaluations in a single Python or TypeScript script—looping across readings, sweeping component parameters or comparing candidate graphs—so only concise summary tables return to the model context.

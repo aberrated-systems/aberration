@@ -1103,6 +1103,12 @@ async def test_an_agent_replays_a_component_graph_and_injects_faults(
         "valid": True,
         "input_widths": {"x": 1},
         "warnings": [],
+        "component_eligibility": {
+            "pins": [],
+            "unavailable_component_ids": [],
+            "shadow_eligible": True,
+            "live_eligible": True,
+        },
     }
     stores.components.replay_graph.return_value = {
         "run_id": "test-run",

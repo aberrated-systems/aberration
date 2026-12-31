@@ -209,8 +209,8 @@ async def validate_graph(
     access: GraphRunAccess = Depends(_graph_access),
     library: ComponentLibrary = Depends(get_component_library),
 ):
-    """Check the graph, component pins, wiring and bindings without loading readings
-    or running components. Include dataset_id to check series references."""
+    """Check graph structure and bindings without execution. Include dataset_id for
+    series references. Inspect component_eligibility separately for promotion steps."""
     return await library.validate_graph(access, request)
 
 
@@ -237,7 +237,7 @@ async def get_graph_run(
     access: GraphRunAccess = Depends(_graph_access),
     library: ComponentLibrary = Depends(get_component_library),
 ):
-    """Reopen the original graph, input identity, runtime and results of a replay."""
+    """Reopen the frozen replay and check the current promotion stage of its pins."""
     return await library.graph_run(access, run_id)
 
 

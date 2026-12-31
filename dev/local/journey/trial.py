@@ -3,14 +3,19 @@
 import argparse
 import json
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from uuid import UUID, uuid4
 
+from aberration import ApiError
+
 from .__main__ import prepare, write
-from .operator import PROJECT, ROOT, account, check_stack, revoke, run
-from .participant import launch_request
-from .shadow import evaluate, stream, validate
+from .fixture import MIN_COVERAGE, MIN_SECONDS
+from .metrics import stage_marker
+from .operator import PROJECT, ROOT, account, check_stack, revoke, run, session_metrics
+from .shadow import evaluate, launcher_client, stream, validate
 
 IMAGE = "aberration-journey-sol:0.167.0"
 NETWORK = PROJECT + "_participants"
@@ -39,7 +44,7 @@ EXTRA = {
     "designer": {
         "get_component_template": set(),
         "write_component": {"name", "source", "parent_id"},
-        "replay_component": {"component_id", "bindings"},
+        "replay_component": {"component_id", "bindings", "settings", "max_stale_ms"},
         "get_graph_template": {"component_id", "bindings"},
         "validate_graph": {"graph", "bindings", "dataset_id"},
         "replay_graph": {"graph", "bindings", "max_stale_ms", "alarm_policy"},
@@ -73,16 +78,35 @@ component_id. Print only the fields you need. Check isError and look for
 error in the JSON from content[0].text. For get_graph_run inspect result.passed
 and result.failure. Inspect each change before making another."""
 
-GUIDE = {
-    "designer": """Submit one write or replay at a time. For a single component,
+DISCOVERY = """This first turn is read-only. Inspect the readings and their quality.
+Ask the operator for missing operating constraints, including the detection
+deadline and scoring policy. End your turn after asking. Wait for the
+operator protocol before choosing settings, building or requesting shadow."""
+
+DESIGN = """The operator protocol is now available. Resume the original task.
+Submit one write or replay at a time. For a single component,
 get_graph_template takes a component_id and one reading ID per input port.
 Before replaying a graph, call validate_graph with the graph and bindings.
 Require valid=true. After write_component check for build_state=built and
 read build_log if the build failed. Require passed=true on each replay.
 Inspect failure if it failed. Check coverage separately.
+Before handing off, call get_graph_run for both final IDs. A graph replay
+leaves drafts private. Check component_eligibility.pins. For each draft use
+replay_component with its component_id, port-to-reading bindings, settings
+and max_stale_ms=0 on recorded data. Require passed=true. Reopen both
+runs and require component_eligibility.shadow_eligible=true on each.
+If blocked, report the reason and stop. Never start or approve a monitor.
+After requesting shadow, end your turn and wait for the operator's window.
 create_monitor_review accepts up to 12 cases and 8 constraints. Choose 1 to 4
 ports per replay case and none for shadow cases. Limit each objective,
-protocol, constraint, finding and recommendation note to 1000 characters.""",
+protocol, constraint, finding and recommendation note to 1000 characters."""
+
+PROTOCOL = f"""One-second inputs, zero hold, zero warm-up ticks, 1500 ms maximum gap.
+At least {MIN_SECONDS} scored seconds and {MIN_COVERAGE:.0%} coverage. Detect within six seconds.
+No false alarm episodes during verified normal time."""
+
+GUIDE = {
+    "designer": DISCOVERY,
     "reviewer": """Read the full review first. Use get_monitor_review with
 summary=true to recheck the revision. If it changed, reopen the full review.
 For recommend_monitor_action, pass the revision you reviewed as
@@ -118,12 +142,21 @@ def return_window():
     )
 
 
-def tools(role):
+def tools(role, *, discovery=False):
     """The role's complete tool list and the arguments it needs to see."""
+    if discovery:
+        return READ | {
+            name: EXTRA["designer"][name]
+            for name in (
+                "get_component_template",
+                "get_graph_template",
+                "validate_graph",
+            )
+        }
     return READ | EXTRA[role]
 
 
-def command(role, *, offline=False, login=False, interactive=False):
+def command(role, *, offline=False, login=False, interactive=False, discovery=False):
     base = [
         "docker",
         "run",
@@ -160,7 +193,8 @@ def command(role, *, offline=False, login=False, interactive=False):
         "-c",
         "features.code_mode_host=true",
         "-c",
-        "mcp_servers.aberration.enabled_tools=" + json.dumps(list(tools(role))),
+        "mcp_servers.aberration.enabled_tools="
+        + json.dumps(list(tools(role, discovery=discovery))),
     ]
 
 
@@ -168,9 +202,9 @@ def env(role):
     return run.deployment_environment() | {"ABERRATION_KEY": (PATH / role).read_text()}
 
 
-def offline_request(role, *, code_mode):
+def offline_request(role, *, code_mode, discovery=False):
     name = "tools-" + uuid4().hex[:12]
-    mode = role if code_mode else "discovery"
+    mode = ("explore" if discovery else role) if code_mode else "discovery"
     with subprocess.Popen(
         [
             "docker",
@@ -203,7 +237,7 @@ def offline_request(role, *, code_mode):
         try:
             if server.stdout.readline().strip() != "ready":
                 raise RuntimeError("The offline inspection server failed to start.")
-            cmd = command(role, offline=True) + [
+            cmd = command(role, offline=True, discovery=discovery) + [
                 "-c",
                 'model_provider="inspection"',
                 "-c",
@@ -261,8 +295,9 @@ def offline_request(role, *, code_mode):
             )
 
 
-def inspect(role):
-    data = offline_request(role, code_mode=False)
+def inspect(role, *, discovery=False):
+    data = offline_request(role, code_mode=False, discovery=discovery)
+    surface = tools(role, discovery=discovery)
     allowed = {
         "list_mcp_resources",
         "list_mcp_resource_templates",
@@ -274,7 +309,7 @@ def inspect(role):
     }
     if (
         set(data["tools"]) - allowed - {"mcp__aberration"}
-        or sorted(data["mcp"]) != sorted(tools(role))
+        or sorted(data["mcp"]) != sorted(surface)
         or data["model"] != "gpt-6.2-sol"
         or data["reasoning"]["effort"] != "high"
     ):
@@ -282,24 +317,24 @@ def inspect(role):
             "Unexpected client capabilities. Do not start a participant."
         )
 
-    for tool, fields in tools(role).items():
+    for tool, fields in surface.items():
         missing = fields.difference(data["fields"].get(tool, []))
         if missing:
             raise RuntimeError(
                 f"{role} cannot see {tool} arguments {', '.join(sorted(missing))}."
             )
 
-    probe = offline_request(role, code_mode=True)
+    probe = offline_request(role, code_mode=True, discovery=discovery)
     expected = ["get_values"]
-    if role == "designer":
+    if role == "designer" and not discovery:
         expected.extend(["get_graph_template", "validate_graph", "replay_graph_run"])
     if probe["calls"] != expected or set(probe["nested"]) - allowed != {
-        "mcp__aberration__" + name for name in tools(role)
+        "mcp__aberration__" + name for name in surface
     }:
         raise RuntimeError("Unexpected tools available in Code Mode.")
     data["mock_calls"] = probe["calls"]
     print(
-        role,
+        "designer discovery" if discovery else role,
         data["model"],
         "high",
         len(data["mcp"]),
@@ -326,7 +361,9 @@ def login(role):
     )
 
 
-def session(role, prompt, resume=False):
+def session(role, prompt, *, stage):
+    discovery = stage == "discovery"
+    resume = stage in {"protocol", "repair", "return-window"}
     marker = PATH / (role + ".started")
     if marker.exists() != resume:
         raise ValueError(
@@ -340,42 +377,85 @@ def session(role, prompt, resume=False):
     )
     if status.returncode or "ChatGPT" not in status.stdout + status.stderr:
         raise ValueError("Sign in with ChatGPT in the dedicated login volume first.")
-    inspect(role)
-    cmd = command(role) + ["exec", "--skip-git-repo-check"]
+    inspect(role, discovery=discovery)
+    cmd = command(role, discovery=discovery) + ["exec", "--skip-git-repo-check"]
     if resume:
         cmd += ["resume", "--last"]
     else:
         marker.touch(exist_ok=False)
-    subprocess.run(cmd + ["-"], input=prompt, text=True, env=env(role), check=True)
+    subprocess.run(
+        cmd + ["-"],
+        input=f"{stage_marker(stage)}\n{prompt}",
+        text=True,
+        env=env(role),
+        check=True,
+    )
+
+
+def require_protocol():
+    if not (PATH / "protocol.sent").is_file():
+        raise SystemExit(
+            "Send the operator constraints with make agent-trial ARGS=protocol first."
+        )
+    if (PATH / "monitor").exists():
+        raise SystemExit("This fixture already has a shadow.")
+
+
+@contextmanager
+def measure_launcher(stage):
+    """Keep operator wait, credentials and evidence out of the timing record."""
+    start = monotonic()
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        record = {
+            "stage": stage,
+            "completed": completed,
+            "seconds": round(monotonic() - start, 6),
+        }
+        with (PATH / "launcher.jsonl").open("a") as log:
+            log.write(json.dumps(record) + "\n")
+
+
+def launcher_metrics():
+    log = PATH / "launcher.jsonl"
+    if not log.is_file():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
 
 
 def shadow():
-    if (PATH / "monitor").exists():
-        raise ValueError("This fixture already has a shadow.")
+    require_protocol()
     meta = json.loads((PATH / "fixture.json").read_text())
     proposal = {
         key: str(UUID(input(key + " run ID: ").strip()))
         for key in ["selected", "baseline"]
     }
-    with account() as client:
-        selected = client.get_graph_run(proposal["selected"])
-        if selected["result"]["dataset_id"] is not None:
-            raise ValueError(
-                "Use the original recorded telemetry replay, without planted faults."
-            )
-        proposal["proposal"] = launch_request(selected)
-        validate(client, proposal, meta["ids"])
-        print(json.dumps(proposal, indent=2))
-        if (
-            input(
-                "Type shadow only if every pin, lane, hold, fuel and ID matches the request: "
-            )
-            != "shadow"
-        ):
-            return
-        expected = input("Expected behavior from the designer: ").strip()
-        if not expected:
-            return
+    with measure_launcher("preflight"), launcher_client(PATH) as launcher:
+        try:
+            proposal["proposal"] = validate(launcher, proposal, meta["ids"])
+        except ApiError as exc:
+            if exc.status != 404:
+                raise
+            raise SystemExit(
+                "The launcher cannot read both runs. Check the IDs. For private drafts, "
+                "run make agent-trial ARGS=repair so the designer can use replay_component. "
+                "No monitor started."
+            ) from None
+    print(json.dumps(proposal, indent=2))
+    if (
+        input(
+            "Type shadow only if every pin, lane, hold, fuel and ID matches the request: "
+        )
+        != "shadow"
+    ):
+        return
+    expected = input("Expected behavior from the designer: ").strip()
+    if not expected:
+        return
+    with measure_launcher("shadow"), account() as client:
         write(PATH, "proposal.json", proposal | {"expected": expected})
         mid, window = stream(
             PATH, meta["topic"], meta["ids"], meta["holdout"], proposal
@@ -396,9 +476,11 @@ def main():
             "login",
             "designer",
             "protocol",
+            "repair",
             "shadow",
             "return-window",
             "reviewer",
+            "metrics",
             "close",
         ],
     )
@@ -406,6 +488,12 @@ def main():
     args = parser.parse_args()
     if not run.TRIAL or not PROJECT.endswith("-trial") or not __debug__:
         raise ValueError("Use make agent-trial with a dedicated trial installation.")
+    if args.step == "metrics":
+        environment = run.deployment_environment()
+        run.ensure_local_docker(environment)
+        reports = {role: session_metrics(PATH, role, environment) for role in EXTRA}
+        print(json.dumps(reports | {"launcher": launcher_metrics()}, indent=2))
+        return
     check_stack()
     if args.step == "prepare":
         with account() as client:
@@ -417,23 +505,36 @@ def main():
                 revoke(client, PATH)
                 raise
     elif args.step == "tools":
-        write(PATH, "tools.json", {role: inspect(role) for role in EXTRA})
+        surfaces = {"discovery": inspect("designer", discovery=True)}
+        write(PATH, "tools.json", surfaces | {role: inspect(role) for role in EXTRA})
     elif args.step == "login":
         if not args.role:
             parser.error("Choose designer or reviewer")
         login(args.role)
     elif args.step == "designer":
-        session("designer", instructions("designer"))
+        session("designer", instructions("designer"), stage="discovery")
     elif args.step == "protocol":
+        marker = PATH / "protocol.sent"
+        if marker.exists() or (PATH / "monitor").exists():
+            raise SystemExit("The protocol was already sent for this trial.")
+        session("designer", f"{PROTOCOL}\n\n{DESIGN}", stage="protocol")
+        marker.touch(exist_ok=False)
+    elif args.step == "repair":
+        require_protocol()
         session(
             "designer",
-            "One-second inputs, zero hold, zero warm-up ticks, 1500 ms maximum gap. At least 45 scored seconds and 90% coverage. Detect within six seconds. No false alarm episodes during verified normal time.",
-            resume=True,
+            "The separate shadow launcher could not verify the handoff. Reopen "
+            "both original runs. Inspect component_eligibility. For any draft "
+            "use replay_component with the pinned settings, recorded port bindings "
+            "and zero hold. Verify both original runs are shadow_eligible. Keep "
+            "their IDs, settings and graph pins unchanged. Report the resulting "
+            "handoff or blocker and stop. Never start a monitor or approve anything.",
+            stage="repair",
         )
     elif args.step == "shadow":
         shadow()
     elif args.step == "return-window":
-        session("designer", return_window(), resume=True)
+        session("designer", return_window(), stage="return-window")
     elif args.step == "reviewer":
         rid = str(UUID(input("Review ID: ").strip()))
         with account() as client:
@@ -443,7 +544,7 @@ def main():
         prompt = instructions("reviewer")
         if "REVIEW_ID" not in prompt:
             raise ValueError("Include REVIEW_ID in REVIEWER.md.")
-        session("reviewer", prompt.replace("REVIEW_ID", rid))
+        session("reviewer", prompt.replace("REVIEW_ID", rid), stage="reviewer")
     elif args.step == "close":
         logout_errors = []
         try:

@@ -281,10 +281,31 @@ class GraphValidationRequest(_Body):
         return self
 
 
+class ComponentPinStatus(BaseModel):
+    """Current promotion stage of one exact library version visible to the caller."""
+
+    component_id: str
+    name: str
+    wasm_digest: str
+    stage: Stage
+    shadow_action: Literal["replay_component"] | None
+    live_action: Literal["replay_component", "request_component_review"] | None
+
+
+class GraphComponentEligibility(BaseModel):
+    """Library promotion status. Launch also checks grants, readings and runtime."""
+
+    shadow_eligible: bool
+    live_eligible: bool
+    pins: list[ComponentPinStatus]
+    unavailable_component_ids: list[str]
+
+
 class GraphValidationView(BaseModel):
     valid: Literal[True] = True
     input_widths: dict[str, int]
     warnings: list[str]
+    component_eligibility: GraphComponentEligibility
 
 
 class GraphReplayCreate(_Body):
@@ -499,6 +520,7 @@ class GraphRunView(BaseModel):
     fuel: int
     ports: list[str]
     result: GraphReplayView
+    component_eligibility: GraphComponentEligibility
 
 
 class GraphRunReplay(_Body):

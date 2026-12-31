@@ -127,13 +127,15 @@ async def test_validation_checks_cards_and_dataset_metadata_only(
 
         result = await validate(graph_dataset)
         assert result.status_code == 200, result.text
-        assert result.json() == {
-            "valid": True,
-            "input_widths": {"x": 2},
-            "warnings": [],
-        }
+        data = result.json()
+        assert data["valid"] and data["input_widths"] == {"x": 2}
+        assert not data["warnings"]
+        [draft] = data["component_eligibility"]["pins"]
+        assert draft["stage"] == "draft"
+        assert draft["live_action"] == draft["shadow_action"] == "replay_component"
         assert (await validate(graph_dataset, "member")).status_code == 403
-        assert (await validate(graph_dataset, "other key")).status_code == 422
+        denied = await validate(graph_dataset, "other key")
+        assert denied.status_code == 422 and draft["component_id"] not in denied.text
         unknown = await validate(graph_dataset | {"bindings": {"x": ["absent", "a"]}})
         assert unknown.status_code == 422 and "absent" in unknown.text
         valid = await validate({"graph": GRAPH, "bindings": BINDINGS})
@@ -275,6 +277,9 @@ async def test_validation_never_contacts_the_model_or_creates_a_run(monkeypatch)
     )
     result = await service.validate_graph(GraphRunAccess(User(), False), request)
     assert result.valid and result.input_widths == {"power": 1}
+    assert result.component_eligibility.shadow_eligible
+    assert result.component_eligibility.live_eligible
+    assert result.component_eligibility.pins == []
     assert request.model_dump()["graph"] == GRAPH
     assert not service.session.mock_calls
     service.sandbox.replay_graph.assert_not_called()
